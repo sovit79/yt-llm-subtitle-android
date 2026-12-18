@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+.kotlin/
+build/
+build-alt/
+*.log
+local.properties
+keystore.properties
+*.jks
+.idea/
+docs/.tmp/
+proxy/.wrangler/
+proxy/node_modules/
+proxy/.dev.vars

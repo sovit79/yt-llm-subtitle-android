@@ -1,25 +1,145 @@
-# AI 자막 리번역 — Android
+# AI 자막 리번역 (Android)
 
-유튜브 앱에서 재생 중인 영상의 자막을 실시간으로 번역해 영상 위에 띄워 주는 Android 앱입니다.
+![AI 자막 리번역 Android 배너](docs/images/banner.png)
 
-- 앱 이름: AI 자막 리번역
-- 패키지: com.sovit.ytllmsubtitle
-- 플랫폼: Android (Google Play)
-- 월 구독: ₩2,900/월 (무제한 자막 번역)
+유튜브 **앱**으로 영상을 보면서, 번역한 자막을 **화면 위에 오버레이**로 띄워 주는 안드로이드 앱입니다.
+크롬 확장 [`yt-llm-subtitle`](https://github.com/sovit79/yt-llm-subtitle)의 안드로이드 버전입니다.
 
-## 문서
+- **오버레이 자막** — 유튜브 앱 위에 번역 자막을 띄우고, 손가락으로 끌어서 위치를 옮길 수 있습니다(세로/가로 위치 따로 저장)
+- **47개 언어** — 번역 대상 언어를 고르거나 "기기 언어로 자동"으로 두면 폰 언어로 번역합니다. 앱 UI는 한국어/English
+- **월 구독 무제한** — Google Play 월 구독(₩2,900) 하나로 OpenCode 최신 모델을 무제한 사용. API 키 발급·관리 불필요
+- **구독 없으면 동작 안 함** — 서버가 Google Play 구독을 확인해야만 번역이 열립니다
+- **키는 앱에 없다** — OpenCode 키는 Cloudflare Worker 시크릿에만 있고, 앱은 Worker만 호출합니다
+- **데모 영상**: [youtu.be/GeLw6RCnd0k](https://www.youtube.com/watch?v=GeLw6RCnd0k) — 앱 권한 사용 모습(접근성 서비스 + 포그라운드 서비스 알림 + 번역 자막 오버레이)
 
-- [개인정보처리방침](PRIVACY.md)
+## 스크린샷
 
-## 문의
+| 홈 | 설정 |
+|---|---|
+| ![홈 화면](docs/images/shot_rel_home1.png) | ![설정 화면](docs/images/shot_rel_set1.png) |
 
-sovit79@gmail.com
+## 동작 방식
+
+1. `NotificationListenerService`로 유튜브 앱의 **MediaSession**(제목·재생 위치·길이·채널)을 읽습니다.
+2. `AccessibilityService`로 유튜브 앱이 앞에 있고 플레이어가 화면에 있는지 확인합니다.
+3. 영상 ID를 정합니다 — 제목 검색(YouTube InnerTube search)으로 길이·제목이 맞는 영상을 고르거나, 유튜브 앱에서 **공유 → AI 자막 리번역**을 쓰면 그 영상으로 바로 이동합니다(한 번 공유한 영상은 제목으로 기억).
+4. `youtube.com/youtubei/v1/get_panel`에서 원본 자막을 받아 문장 단위로 쪼개고, 청크 단위로 **병렬 번역**합니다.
+5. `TYPE_APPLICATION_OVERLAY` 창으로 자막을 표시합니다. 재생 위치는 MediaSession 위치를 따라가고, 화면의 작은 `자막` 버튼으로 켜고 끕니다.
+6. 번역 요청은 앱에 입력된 API 주소(기본: 구독용 Worker)로 OpenAI Chat Completions 형식으로 보냅니다. 결과는 영상별 캐시(`files/ytcache`)에 저장되어 다시 볼 때 LLM을 다시 부르지 않습니다.
+
+## 구독 구조 (왜 서버가 있나)
+
+```
+[앱] --(Purchase token)--> [Cloudflare Worker: yt-llm-subtitle-proxy] --(Bearer OPENCODE_API_KEY)--> [OpenCode]
+ └ 번역 요청 ───────────────┤ Play Developer API로 구독 확인 (subscriptionsv2)   ├─ 일일/동시 요청 한도 (Durable Object)
+```
+
+- 앱에는 **API 키가 없습니다**. 키는 Worker 시크릿 `OPENCODE_API_KEY`에만 있습니다 → APK를 뜯어도 키가 나오지 않습니다.
+- 앱이 Play 결제의 `purchaseToken`을 Worker로 보내면, Worker가 Play Developer API(`purchases.subscriptionsv2`)로 구독이 활성인지 확인하고 통과시키면 번역을 중계합니다.
+- Worker 소스는 [`proxy/`](proxy/)에 있습니다. 직접 쓰려면 본인 Worker를 만들고 `OPENCODE_API_KEY`·`GOOGLE_SERVICE_ACCOUNT_JSON`(Play 서비스 계정) 시크릿을 넣으면 됩니다.
+
+## 설치·빌드
+
+요구: Android Studio(또는 Android SDK 36 + JDK 17). `minSdk 29`, `targetSdk 36`.
+
+```bash
+git clone https://github.com/sovit79/yt-llm-subtitle-android.git
+cd yt-llm-subtitle-android
+./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:bundleRelease        # 서명 설정이 있으면 AAB도 만듭니다
+```
+
+- 릴리스 서명: 프로젝트 루트에 `keystore.properties`(gitignore됨: `storeFile`, `storePassword`, `keyAlias`, `keyPassword`)를 두면 release 빌드에 자동 적용됩니다.
+- 디버그 전용 테스트 토큰: `YTLLM_DEV_TOKEN` 환경변수(또는 `-PytllmDevTestToken=`)로 넣으면 "테스트 구독" 버튼이 동작합니다. 비워 두면 일반 빌드에서 비활성입니다.
+- 서버: `cd proxy && npx wrangler deploy` (아래 `proxy/README.md` 참고)
+
+## 사용 방법
+
+1. 앱을 열고 **월 구독 시작하기** → Google Play 결제.
+2. 준비물 3개를 켭니다: 알림 권한 / 다른 앱 위에 표시 / **유튜브 앱 감지** 접근성 서비스.
+3. **자막 시작** 을 누르면 상태 알림이 생기고 서비스가 실행됩니다.
+4. 유튜브 앱에서 아무 영상이나 재생합니다. 자막을 받아 번역이 끝나면 영상 위에 번역 자막이 뜹니다.
+5. 자막 박스를 **끌어서** 원하는 위치로 옮깁니다. `자막` 버튼으로 표시를 켜고 끕니다.
+6. 자동 인식이 안 되면(제목이 번역돼 보이는 영상 등) 유튜브 앱에서 **공유 → AI 자막 리번역** 을 누릅니다.
+
+### 설정
+
+| 항목 | 설명 |
+|---|---|
+| 번역 대상 언어 | 47개 언어 + "기기 언어로 자동" (기본) |
+| 원본 자막 언어 | 자동 감지 또는 지정 |
+| 말투 | 기본 / 귀여운 / 상남자 / 반말 / 존댓말 / 위트 / 초간결 / 직접 입력 |
+| 표시 방식 | 번역만 / 원본+번역 / 원본만 |
+| 글자 크기·싱크 조정 | ms 단위, 문장 단위 분할 싱크 |
+| 앱 언어 | 기기 언어 / 한국어 / English |
+| 번역 엔진(직접 키) | 본인 OpenAI 호환 API 주소·키·모델로도 쓸 수 있음 |
+
+## 개인정보
+
+이 앱은 계정을 만들지 않습니다. 설정·번역 캐시·(직접 입력한 경우) API 키는 기기 내부에만 저장됩니다. 구독 확인을 위해 Google Play 구매 토큰을 Worker로 보내고, 번역할 자막 텍스트를 구독 Worker(또는 사용자가 지정한 LLM API)로 보냅니다. 자세한 내용은 [PRIVACY.md](PRIVACY.md)를 확인하세요.
+
+## 알려진 제한
+
+- 유튜브에 원본 자막(자동 자막 포함)이 없는 영상과 라이브 스트림은 번역할 수 없습니다.
+- 유튜브 앱 업데이트로 화면 구조(리소스 ID)가 바뀌면 영상 감지가 깨질 수 있습니다.
+- 구독은 Google Play 결제 기준이며, 해지·환불은 Play 스토어 구독 화면에서 합니다.
+- 이 앱은 YouTube·Google과 제휴하거나 승인을 받은 제품이 아닙니다.
+
+## 검증 — 성공 판정은 결과물로만
+
+| 주장 | 판정 기준 | 관찰 (2026-12-18) |
+|---|---|---|
+| 릴리스 빌드 성공 | `:app:bundleRelease` BUILD SUCCESSFUL | `app-release.aab` 7,657,103 B · `app-release.apk` 21,876,813 B (versionName 1.0.1 / versionCode 2) |
+| 실기기 설치·버전 | `adb shell dumpsys package` versionName | Galaxy Z Fold7(SM-F966N), versionName `1.0.1`, versionCode `2` |
+| 구독 경로 번역 | Worker 경유로 자막 번역 완료 | 13시간 영상 `DU7LN966SlE` 5,365줄 전체 번역 · `jNQXAC9IVRw` 5줄 번역 |
+| 구독 검증 API | 서버가 Play Developer API로 토큰 확인 | 잘못된 토큰 → `{"active":false,"state":"NOT_FOUND"}` · 시크릿 키 미설정 아님(`/health` ok) |
+| 오버레이 드래그 | 자막 박스 위치 변화 + 저장 | 가로 방향 실기기에서 `lp y 136 → 484`, `ovYFrac 0.448` 저장 후 재진입 시 복원 |
+| 포그라운드 서비스 | 알림 상시 표시 | 알림창에 "AI 자막 리번역" 진행 알림 확인(데모 영상 0:04) |
+| Play 내부 테스트 | Play Console 트랙 상태 | 내부 테스트 1.0.1 배포(12월 18일 16:31, "내부 테스터에게 제공됨") |
+
+## 함정 (직접 겪은 것)
+
+1. **가로 전체화면에서 플레이어를 못 찾음** — 접근성 서비스 XML에 `flagRetrieveInteractiveWindows`를 넣고, 유튜브의 모든 윈도우를 돌며 `next_gen_watch_container_layout` 노드를 찾아야 잡힙니다.
+2. **세로 자막이 영상 밖에 뜸** — 세로/가로 위치를 따로 저장(`ovYFrac` / `ovYFracP`)하고 `currentWindowMetrics`로 회전을 감지해야 합니다.
+3. **`subExpiresAt`이 문자열 `"null"`로 저장됨** — `JSONObject.isNull()`을 먼저 확인하지 않으면 만료일 파싱에서 터집니다.
+4. **transcript 패널 base64** — 디코딩 버퍼를 `inner.size + 3`으로 잡아야 합니다(패딩 포함).
+5. **Worker 429 "동시 번역 요청이 많습니다"** — 동시 번역 5개/90초 제한. 이전 영상 번역이 끝나기 전에 다음 영상을 틀면 걸리니 90초 뒤 서비스를 다시 시작합니다.
+6. **삼성 One UI의 접근성 설정** — `settings put secure enabled_accessibility_services`로 넣어도 시스템이 되돌립니다. 설정 화면에서 직접 토글해야 하고, 앱을 `force-stop`하면 권한이 풀립니다.
+7. **Play Console 접근성/FGS 선언** — 둘 다 권한 사용 모습을 보여주는 **동영상 링크**가 필수입니다(데모 영상이 그것).
+
+## 파일 구조
+
+```
+app/src/main/java/com/sovit/ytllmsubtitle/
+  MainActivity.kt              Compose UI (홈/설정 탭, 구독 카드, 준비물 체크리스트)
+  YtSubService.kt              포그라운드 서비스 — MediaSession 추적·번역 파이프라인
+  YtSubNotificationListener.kt YouTube MediaSession 읽기
+  YtSubAccessibilityService.kt 유튜브 플레이어 감지
+  YoutubeClient.kt             InnerTube 검색·자막 패널
+  CueLogic.kt                  자막 분할·언어 해석
+  Translator.kt                OpenAI 호환 번역 (청크 병렬)
+  SubtitleOverlay.kt           오버레이 창 · 드래그 이동
+  Billing.kt                   Play 구독 구매·복원·서버 검증
+  Settings.kt                  SharedPreferences 설정
+  I18n.kt                      한국어/English 문자열·47개 언어 목록
+proxy/                         Cloudflare Worker (구독 검증 + OpenCode 중계)
+docs/images/                   README·스토어용 이미지
+```
+
+## 관련 저장소
+
+- [yt-llm-subtitle](https://github.com/sovit79/yt-llm-subtitle) — 같은 기능의 Chrome 확장 (내 LLM 키로 직접 번역)
+
+## 라이선스
+
+MIT © 2026 sovit79
 
 ## ☕ 후원 (Solana)
 
-후원 주소(SPL): `7ezFFRe8fvEPPFySXcgUZoh9sHWN7De7gDCEVceVgDGm`
+SOL·USDC·USDT 모두 아래 하나의 주소(SPL 전용)로 보낼 수 있습니다. 다른 네트워크로 보내면 복구할 수 없으며, 다른 주소를 요구하는 메시지는 사기입니다.
 
-- SOL · USDC · USDT 모두 위 주소 하나로 받습니다 (Solana 네트워크 / SPL만).
-- 다른 네트워크로 보내면 복구할 수 없습니다.
-- 다른 주소를 요구하는 경우 사기입니다.
-- 가장 큰 응원은 스토어 구매입니다. 다음으로 코인 후원을 감사히 받습니다.
+```
+7ezFFRe8fvEPPFySXcgUZoh9sHWN7De7gDCEVceVgDGm
+```
+
+가장 좋은 후원은 스토어 구매이고, 그다음이 코인입니다. 문의·수정 요청은 [sovit79@gmail.com](mailto:sovit79@gmail.com)으로 보내주세요. 이 앱은 YouTube와 제휴하거나 Google의 승인을 받은 제품이 아닙니다.

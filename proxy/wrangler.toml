@@ -1,0 +1,28 @@
+name = "yt-llm-subtitle-proxy"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+PACKAGE_NAME = "com.sovit.ytllmsubtitle"
+OPENCODE_BASE = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
+ALLOWED_MODELS = "deepseek-v4.1-flash"
+MAX_BODY_CHARS = "120000"
+REQUIRED_UA = "AIJaumak-Android"
+# 1 while we still test with the debug build / before Play service-account verification is wired. Set to 0 for store release.
+ENABLE_DEV_TOKEN = "1"
+DAILY_REQUESTS = "800"
+DAILY_CHARS = "1800000"
+MAX_CONCURRENT = "5"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiter"]
+
+[observability]
+enabled = true

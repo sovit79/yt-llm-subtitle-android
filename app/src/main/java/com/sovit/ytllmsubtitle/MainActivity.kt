@@ -1,0 +1,795 @@
+package com.sovit.ytllmsubtitle
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+// palette
+val Bg = Color(0xFF0B0D12)
+val CardBg = Color(0xFF141821)
+val CardBgHi = Color(0xFF1B2130)
+val Accent = Color(0xFFFF4D4F)
+val AccentDim = Color(0x33FF4D4F)
+val Green = Color(0xFF2ECC71)
+val GreenDim = Color(0x262ECC71)
+val Amber = Color(0xFFFFC46B)
+val Ink = Color(0xFFF3F6FA)
+val Muted = Color(0xFF94A0B4)
+val Line = Color(0xFF242B38)
+
+class MainActivity : ComponentActivity() {
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (handleShareIntent(intent)) {
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Billing.activeHolder = applicationContext
+        setContent { AppTheme { MainScreen() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (handleShareIntent(intent)) finish()
+    }
+
+    /** Handles a shared/opened YouTube link: remembers the video id and pokes the overlay service. */
+    private fun handleShareIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_VIEW) return false
+        val raw = when (action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+            else -> intent.dataString ?: ""
+        }
+        val id = extractVideoId(raw) ?: return false
+        getSharedPreferences("ytsub_prefs", MODE_PRIVATE).edit()
+            .putString("pending_video", "$id|${System.currentTimeMillis()}")
+            .apply()
+        if (YtSubService.instance == null) YtSubService.start(this)
+        return true
+    }
+}
+
+fun extractVideoId(text: String): String? {
+    val m = Regex("(?:youtu\\.be/|youtube\\.com/(?:watch\\?[^\\s]*v=|shorts/|live/|embed/))([A-Za-z0-9_-]{11})").find(text)
+    return m?.groupValues?.get(1)
+}
+
+fun isOverlayGranted(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
+
+fun isAccessibilityEnabled(ctx: Context): Boolean {
+    val expected = ComponentName(ctx, YtSubAccessibilityService::class.java).flattenToString()
+    val short = ComponentName(ctx, YtSubAccessibilityService::class.java).flattenToShortString()
+    val cur = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+    return cur.split(':').any { it.equals(expected, true) || it.equals(short, true) || it.contains("${ctx.packageName}/.YtSubAccessibilityService") }
+}
+
+fun isNotificationListenerEnabled(ctx: Context): Boolean {
+    val expected = ComponentName(ctx, YtSubNotificationListener::class.java).flattenToString()
+    val short = ComponentName(ctx, YtSubNotificationListener::class.java).flattenToShortString()
+    val cur = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
+    return cur.split(':').any { it.equals(expected, true) || it.equals(short, true) || it.contains("${ctx.packageName}/.YtSubNotificationListener") }
+}
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    val colors = darkColorScheme(
+        primary = Accent, onPrimary = Color.White,
+        secondary = Amber, onSecondary = Color.Black,
+        background = Bg, surface = CardBg, onSurface = Ink,
+        surfaceVariant = CardBgHi, onSurfaceVariant = Muted,
+        outline = Line,
+    )
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+@Composable
+fun MainScreen() {
+    val ctx = LocalContext.current
+    val activity = ctx as? ComponentActivity
+    var settings by remember { mutableStateOf(SettingsStore.load(ctx)) }
+    var tick by remember { mutableIntStateOf(0) }
+    var billingTick by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(0) }
+    var running by remember { mutableStateOf(YtSubService.instance != null) }
+    var status by remember { mutableStateOf(SettingsStore.getStatus(ctx)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            tick++
+            running = YtSubService.instance != null
+            status = SettingsStore.getStatus(ctx)
+            delay(1200)
+        }
+    }
+    DisposableEffect(Unit) {
+        Billing.onStateChanged = { billingTick++ }
+        activity?.let { Billing.connect(it) }
+        // re-verify stored subscription on start
+        val s0 = SettingsStore.load(ctx)
+        if (s0.subToken.isNotBlank()) Billing.verifyWithServer(s0.subToken)
+        onDispose { Billing.onStateChanged = null }
+    }
+    // observe billing tick
+    val bTick = billingTick
+    I18n.lang = I18n.resolve(settings.appLang)
+
+    fun save(s: SubSettings) { settings = s; SettingsStore.save(ctx, s) }
+
+    val overlayOk = remember(tick) { isOverlayGranted(ctx) }
+    val a11yOk = remember(tick) { isAccessibilityEnabled(ctx) }
+    val listenerOk = remember(tick) { isNotificationListenerEnabled(ctx) }
+    val subActive = settings.subActive && settings.subToken.isNotBlank()
+    val credits = listOf(overlayOk, a11yOk, listenerOk).count { it }
+
+    BackHandler(enabled = tab != 0) { tab = 0 }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = Bg,
+        bottomBar = {
+            NavigationBar(containerColor = CardBg, tonalElevation = 0.dp) {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+                    label = { Text(I18n.t("홈")) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = AccentDim, unselectedIconColor = Muted, unselectedTextColor = Muted),
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    label = { Text(I18n.t("설정")) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = AccentDim, unselectedIconColor = Muted, unselectedTextColor = Muted),
+                )
+            }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (tab == 0) {
+                HomeTab(
+                    ctx = ctx, settings = settings, running = running, status = status,
+                    overlayOk = overlayOk, a11yOk = a11yOk, listenerOk = listenerOk,
+                    subActive = subActive, credits = credits, bTick = bTick,
+                    onStart = {
+                        if (!overlayOk) {
+                            ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                        } else YtSubService.start(ctx)
+                    },
+                    onNeedSub = {
+                        val started = activity?.let { Billing.buy(it) } ?: false
+                        if (!started) Billing.lastMessage = I18n.t("Play 스토어에 구독 상품 정보가 아직 없습니다. 잠시 후 다시 시도해 주세요.")
+                        billingTick++
+                    },
+                    onStop = { YtSubService.stop(ctx) },
+                    onBuy = {
+                        val started = activity?.let { Billing.buy(it) } ?: false
+                        if (!started) Billing.lastMessage = I18n.t("Play 스토어에 구독 상품 정보가 아직 없습니다. 잠시 후 다시 시도해 주세요.")
+                        billingTick++
+                    },
+                    onRestore = { activity?.let { Billing.restorePurchases(ctx.applicationContext) } },
+                    onSetMode = { mode -> save(settings.copy(useMode = mode)) },
+                    onTestSub = { Billing.verifyWithServer(BuildConfig.DEV_TEST_TOKEN) },
+                    openSettings = { tab = 1 },
+                )
+            } else {
+                SettingsTab(ctx = ctx, settings = settings, save = { save(it) }, running = running, onStop = { YtSubService.stop(ctx) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTab(
+    ctx: Context,
+    settings: SubSettings,
+    running: Boolean,
+    status: Triple<String, String, String>,
+    overlayOk: Boolean,
+    a11yOk: Boolean,
+    listenerOk: Boolean,
+    subActive: Boolean,
+    credits: Int,
+    bTick: Int,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onNeedSub: () -> Unit,
+    onBuy: () -> Unit,
+    onRestore: () -> Unit,
+    onSetMode: (String) -> Unit,
+    onTestSub: () -> Unit,
+    openSettings: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
+    ) {
+        Spacer(Modifier.height(10.dp))
+        // Header
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text(I18n.t("AI 자막 리번역"), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+                Text(I18n.t("유튜브 앱 위에 번역 자막을 띄우는 앱"), fontSize = 13.sp, color = Muted)
+            }
+            StatusPill(running)
+        }
+        Spacer(Modifier.height(16.dp))
+
+        // Status hero card
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(46.dp).clip(CircleShape)
+                            .background(if (running) GreenDim else AccentDim),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (running) Icons.Filled.PlayArrow else Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = if (running) Green else Accent,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (running) I18n.t("자막 서비스 켜짐") else I18n.t("자막 서비스 꺼짐"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+                        Text(
+                            if (running) I18n.t("유튜브에서 영상을 틀면 자막이 나타납니다")
+                            else if (credits < 3) I18n.t("아래 준비물 {n}가지를 먼저 완료해 주세요").replace("{n}", "${3 - credits}")
+                            else I18n.t("시작 버튼을 누르고 유튜브에서 영상을 재생하세요"),
+                            fontSize = 12.5.sp, color = Muted,
+                        )
+                    }
+                }
+                if (status.first.isNotBlank() || status.second.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CardBgHi).padding(12.dp)
+                    ) {
+                        if (status.second.isNotBlank()) {
+                            Text(status.second, fontSize = 13.sp, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        if (status.first.isNotBlank()) Text(status.first, fontSize = 12.5.sp, color = if (status.first.contains(I18n.t("오류")) || status.first.contains(I18n.t("실패"))) Color(0xFFFF7A7A) else Amber)
+                        val p = parseProgress(status.third)
+                        if (p != null) {
+                            Spacer(Modifier.height(8.dp))
+                            ProgressBar(p.first, p.second)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = { if (running) onStop() else if (!subActive) onNeedSub() else onStart() },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (running) CardBgHi else if (!subActive) Amber else Accent,
+                        contentColor = if (!running && !subActive) Color(0xFF1A1A1A) else Ink,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                ) {
+                    Text(
+                        if (running) I18n.t("자막 끄기") else if (!subActive) I18n.t("월 구독하고 시작하기") else I18n.t("자막 시작하기"),
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (!running && !subActive) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(I18n.t("이 앱은 월 구독 후에만 자막이 켜집니다. (설치만으로는 동작하지 않아요)"), fontSize = 11.5.sp, color = Muted)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        // Subscription
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            modifier = Modifier.fillMaxWidth().border(1.dp, if (subActive) Green.copy(alpha = 0.5f) else Accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Star, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(I18n.t("무제한 구독"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    if (subActive) PillText(I18n.t("이용 중"), Green, GreenDim)
+                }
+                Spacer(Modifier.height(8.dp))
+                if (subActive) {
+                    Text(I18n.t("구독이 활성화되어 있습니다"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Green)
+                    if (settings.subExpiresAt.isNotBlank()) {
+                        Text(I18n.t("다음 갱신/만료:") + " " + settings.subExpiresAt.substring(0, 10), fontSize = 12.5.sp, color = Muted)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            try {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/account/subscriptions?sku=${Billing.SUB_PRODUCT}&package=${ctx.packageName}")))
+                            } catch (_: Throwable) {}
+                        }, shape = RoundedCornerShape(12.dp)) { Text(I18n.t("구독 관리")) }
+                        OutlinedButton(onClick = onRestore, shape = RoundedCornerShape(12.dp)) { Text(I18n.t("상태 새로고침")) }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(if (Billing.priceText.isNotBlank()) Billing.priceText else I18n.t("가격 확인 중…"), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+                        Spacer(Modifier.width(6.dp))
+                        Text(I18n.t("/ 월"), fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 4.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(I18n.t("매달 자동 결제 · 언제든지 해지 가능"), fontSize = 12.5.sp, color = Muted)
+                    Spacer(Modifier.height(10.dp))
+                    BenefitLine(I18n.t("OpenCode 최신 모델로 무제한 자막 번역"))
+                    BenefitLine(I18n.t("API 키 발급·관리 필요 없음"))
+                    BenefitLine(I18n.t("긴 영상도 이어서 번역 · 영상별 캐시"))
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onBuy,
+                        enabled = !Billing.busy,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color(0xFF1A1A1A)),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) { Text(I18n.t("월 구독 시작하기"), fontSize = 15.5.sp, fontWeight = FontWeight.Bold) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRestore) { Text(I18n.t("이미 구독했다면 구매 복원"), fontSize = 12.5.sp, color = Muted) }
+                        if (BuildConfig.DEBUG) {
+                            TextButton(onClick = onTestSub) { Text(I18n.t("테스트 구독"), fontSize = 12.sp, color = Accent) }
+                        }
+                    }
+                    if (Billing.lastMessage.isNotBlank()) {
+                        Text(Billing.lastMessage, fontSize = 12.sp, color = Amber)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                if (BuildConfig.DEBUG) {
+                    Text(
+                        I18n.t("개발 빌드: 설정 탭에서 '내 LLM 키'로도 번역할 수 있어요."),
+                        fontSize = 11.5.sp, color = Muted,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        // Setup checklist
+        SectionTitle(I18n.t("시작 전 준비물"), "${credits}/3 완료")
+        Spacer(Modifier.height(8.dp))
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = CardBg), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                SetupRow(
+                    1, I18n.t("다른 앱 위에 표시"), I18n.t("유튜브 화면 위에 자막을 그리기 위해 필요"), overlayOk,
+                ) {
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                }
+                SetupRow(
+                    2, I18n.t("접근성 서비스"), I18n.t("유튜브 앱이 화면에 있는지 감지"), a11yOk,
+                ) {
+                    ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                SetupRow(
+                    3, I18n.t("알림 접근"), I18n.t("재생 위치와 영상 제목을 읽어 자막을 맞춤"), listenerOk,
+                ) {
+                    ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        // Tips
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = CardBg), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text(I18n.t("사용 팁"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Spacer(Modifier.height(6.dp))
+                TipLine(I18n.t("유튜브에서 영상을 재생하면 자동으로 자막을 찾아요."))
+                TipLine(I18n.t("제목이 번역돼 자동 인식이 안 되면, 유튜브 공유 버튼 → 'AI 자막 리번역'을 누르세요. 그 영상은 기억됩니다."))
+                TipLine(I18n.t("자막 박스와 오른쪽 '자막' 버튼은 손가락으로 끌어서 옮길 수 있어요."))
+                TipLine(I18n.t("전체 화면(가로)에서는 자막이 화면 폭에 맞게 길게 펼쳐집니다."))
+            }
+        }
+        Spacer(Modifier.height(28.dp))
+    }
+}
+
+fun parseProgress(text: String): Pair<Float, String>? {
+    if (text.isBlank()) return null
+    val m = Regex("(\\d+)\\s*/\\s*(\\d+)").find(text) ?: return null
+    val a = m.groupValues[1].toIntOrNull() ?: return null
+    val b = m.groupValues[2].toIntOrNull() ?: return null
+    if (b <= 0) return null
+    return (a.toFloat() / b) to text
+}
+
+@Composable
+private fun ProgressBar(fraction: Float, label: String) {
+    Column {
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Line)) {
+            Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Amber))
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(label, fontSize = 11.sp, color = Muted)
+    }
+}
+
+@Composable
+private fun StatusPill(running: Boolean) {
+    Row(
+        Modifier.clip(RoundedCornerShape(20.dp)).background(if (running) GreenDim else CardBgHi).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (running) Green else Muted))
+        Spacer(Modifier.width(6.dp))
+        Text(if (running) I18n.t("실행 중") else I18n.t("꺼짐"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (running) Green else Muted)
+    }
+}
+
+@Composable
+private fun PillText(text: String, fg: Color, bg: Color) {
+    Text(
+        text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = fg,
+        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(bg).padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}
+
+@Composable
+private fun BenefitLine(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+        Icon(Icons.Filled.Check, contentDescription = null, tint = Amber, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 12.5.sp, color = Ink)
+    }
+}
+
+@Composable
+private fun TipLine(text: String) {
+    Row(modifier = Modifier.padding(vertical = 4.dp)) {
+        Text("·", fontSize = 13.sp, color = Accent, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 12.5.sp, color = Muted)
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String, trailing: String = "") {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.weight(1f))
+        if (trailing.isNotBlank()) Text(trailing, fontSize = 12.sp, color = Muted)
+    }
+}
+
+@Composable
+private fun SetupRow(num: Int, title: String, desc: String, ok: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(30.dp).clip(CircleShape).background(if (ok) GreenDim else CardBgHi),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (ok) Icon(Icons.Filled.Check, contentDescription = null, tint = Green, modifier = Modifier.size(17.dp))
+            else Text("$num", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Text(desc, fontSize = 11.5.sp, color = Muted)
+        }
+        if (ok) {
+            Text(I18n.t("완료"), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Green)
+        } else {
+            Text(
+                I18n.t("설정하기"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Accent).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings) -> Unit, running: Boolean, onStop: () -> Unit) {
+    val activity = ctx as? ComponentActivity
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Text(I18n.t("설정"), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+        Spacer(Modifier.height(14.dp))
+
+        SettingCard(I18n.t("앱 언어")) {
+            DropdownField(I18n.t("앱 언어"), settings.appLang,
+                listOf("system" to I18n.systemLabel(), "ko" to "한국어", "en" to "English")
+            ) { save(settings.copy(appLang = it)) }
+            Spacer(Modifier.height(6.dp))
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingCard(I18n.t("번역")) {
+            DropdownField(I18n.t("번역할 언어"), settings.targetLang,
+                listOf("auto" to I18n.autoTargetLabel()) + I18n.LANG_OPTIONS
+            ) { save(settings.copy(targetLang = it)) }
+            Spacer(Modifier.height(6.dp))
+            DropdownField(I18n.t("원본 자막 언어"), settings.sourceLang,
+                listOf("auto" to I18n.autoSourceLabel()) + I18n.LANG_OPTIONS
+            ) { save(settings.copy(sourceLang = it)) }
+            Spacer(Modifier.height(6.dp))
+            DropdownField(I18n.t("말투"), settings.style,
+                listOf("default" to I18n.t("기본"), "cute" to I18n.t("귀여운 말투"), "ssangnamja" to I18n.t("상남자/쌍남자"), "casual" to I18n.t("반말/친근하게"), "polite" to I18n.t("존댓말/격식체"), "witty" to I18n.t("위트있게"), "concise" to I18n.t("초간결"), "custom" to I18n.t("직접 입력"))
+            ) { save(settings.copy(style = it)) }
+            if (settings.style == "custom") {
+                OutlinedTextField(
+                    value = settings.styleCustom,
+                    onValueChange = { save(settings.copy(styleCustom = it)) },
+                    label = { Text(I18n.t("직접 입력 말투 지시")) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            DropdownField(I18n.t("표시 방식"), settings.displayMode,
+                listOf("translated" to I18n.t("번역만"), "both" to I18n.t("원본 + 번역"), "original" to I18n.t("원본만"))
+            ) { save(settings.copy(displayMode = it)) }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingCard(I18n.t("자막 표시")) {
+            ValueSlider(I18n.t("글자 크기"), "${settings.fontSize}sp", settings.fontSize.toFloat(), 14f..40f) {
+                save(settings.copy(fontSize = it.toInt()))
+            }
+            ValueSlider(I18n.t("싱크 조절"), "${settings.syncMs}ms", settings.syncMs.toFloat(), -5000f..5000f) {
+                save(settings.copy(syncMs = (it / 100).toLong() * 100))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { save(settings.copy(syncMs = 0)) }) { Text(I18n.t("싱크 0으로"), fontSize = 12.sp) }
+                TextButton(onClick = { save(settings.copy(ovXFrac = 0f, ovYFrac = 0.12f, ovYFracP = 0.72f)) }) { Text(I18n.t("자막 위치 초기화"), fontSize = 12.sp) }
+            }
+            SwitchRow(I18n.t("문장 단위로 잘게 쪼개 싱크 맞추기"), settings.preciseSync) { save(settings.copy(preciseSync = it)) }
+            SwitchRow(I18n.t("자막 표시"), settings.overlayOn) { save(settings.copy(overlayOn = it)) }
+            Text(I18n.t("자막 위치는 유튜브 화면에서 자막 박스를 손가락으로 끌어 옮길 수 있어요."), fontSize = 11.5.sp, color = Muted)
+        }
+
+        if (BuildConfig.DEBUG) {
+        Spacer(Modifier.height(14.dp))
+        SettingCard(I18n.t("번역 엔진")) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                EngineChip(I18n.t("무제한 구독"), settings.useMode == "sub", Modifier.weight(1f)) {
+                    if (settings.subActive) save(settings.copy(useMode = "sub"))
+                    else Billing.lastMessage = I18n.t("먼저 홈 탭에서 월 구독을 시작해 주세요.")
+                }
+                Spacer(Modifier.width(10.dp))
+                EngineChip(I18n.t("내 LLM 키"), settings.useMode == "own", Modifier.weight(1f)) {
+                    save(settings.copy(useMode = "own"))
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            if (settings.useMode == "sub") {
+                Text(
+                    if (settings.subActive) I18n.t("구독으로 번역합니다") + " · ${SubSettings.PROXY_MODEL}" else I18n.t("구독이 비활성 상태입니다. 홈 탭에서 구독을 시작하거나 상태를 새로고침하세요."),
+                    fontSize = 12.5.sp, color = if (settings.subActive) Green else Amber,
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PresetChip("OpenCode Go") { save(settings.copy(apiUrl = "https://opencode.ai/inference/go/openai/v1", model = "deepseek-v4.1-flash")) }
+                    PresetChip("OpenAI") { save(settings.copy(apiUrl = "https://api.openai.com/v1", model = "gpt-4o-mini")) }
+                    PresetChip("DeepSeek") { save(settings.copy(apiUrl = "https://api.deepseek.com/v1", model = "deepseek-chat")) }
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = settings.apiUrl, onValueChange = { save(settings.copy(apiUrl = it)) },
+                    label = { Text(I18n.t("서버 주소 (OpenAI 호환 base URL)")) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = settings.apiKey, onValueChange = { save(settings.copy(apiKey = it)) },
+                    label = { Text(I18n.t("API 키")) }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = settings.model, onValueChange = { save(settings.copy(model = it)) },
+                    label = { Text(I18n.t("모델")) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                )
+                Text(I18n.t("내 키는 이 휴대폰에만 저장되며, 번역 요청은 입력한 서버로만 전송됩니다."), fontSize = 11.5.sp, color = Muted)
+            }
+        }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingCard(I18n.t("안내")) {
+            InfoLine(I18n.t("버전"), BuildConfig.VERSION_NAME)
+            InfoLine(I18n.t("만든 사람"), "sovit79 · sovit79@gmail.com")
+            InfoLine(I18n.t("문의/버그"), "sovit79@gmail.com")
+            Spacer(Modifier.height(6.dp))
+            if (running) {
+                OutlinedButton(onClick = onStop, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text(I18n.t("자막 서비스 끄기")) }
+            }
+        }
+        Spacer(Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun SettingCard(title: String, content: @Composable () -> Unit) {
+    Column {
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Muted, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = CardBg), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoLine(k: String, v: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(k, fontSize = 13.sp, color = Muted, modifier = Modifier.width(88.dp))
+        Text(v, fontSize = 13.sp, color = Ink)
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Accent, uncheckedThumbColor = Muted, uncheckedTrackColor = CardBgHi),
+        )
+    }
+}
+
+@Composable
+private fun ValueSlider(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Column {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
+            Text(valueText, fontSize = 13.sp, color = Amber, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value, onValueChange = onChange, valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Line),
+        )
+    }
+}
+
+@Composable
+private fun EngineChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clip(RoundedCornerShape(14.dp))
+            .background(if (selected) AccentDim else CardBgHi)
+            .border(1.dp, if (selected) Accent else Line, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 13.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, color = if (selected) Accent else Ink)
+    }
+}
+
+@Composable
+private fun PresetChip(label: String, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, shape = RoundedCornerShape(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+        Text(label, fontSize = 12.sp)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DropdownField(label: String, value: String, options: List<Pair<String, String>>, onPick: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = options.firstOrNull { it.first == value }?.second ?: value
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
+        OutlinedTextField(
+            value = current, onValueChange = {}, readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().menuAnchor(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (code, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onPick(code) })
+            }
+        }
+    }
+}

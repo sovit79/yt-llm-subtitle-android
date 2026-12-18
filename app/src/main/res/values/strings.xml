@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI 자막 리번역</string>
+    <string name="accessibility_label">유튜브 앱 감지 (AI 자막 리번역)</string>
+    <string name="listener_label">미디어 세션 접근 (AI 자막 리번역)</string>
+</resources>
