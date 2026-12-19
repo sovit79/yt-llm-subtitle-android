@@ -110,6 +110,7 @@ object I18n {
         "상태 새로고침" to "Refresh status",
         "구독이 비활성 상태입니다. 홈 탭에서 구독을 시작하거나 상태를 새로고침하세요." to "Subscription is not active. Start it in the Home tab or refresh the status.",
         "구독으로 번역합니다" to "Translating via subscription",
+        "AI 구독 연결됨" to "AI subscription connected",
         "시작 전 준비물" to "Setup checklist",
         "접근성 서비스" to "Accessibility service",
         "유튜브 앱이 화면에 있는지 감지" to "Detects when the YouTube app is on screen",

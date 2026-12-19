@@ -716,7 +716,7 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             Spacer(Modifier.height(4.dp))
             if (settings.useMode == "sub") {
                 Text(
-                    if (settings.subActive) I18n.t("구독으로 번역합니다") + " · ${SubSettings.PROXY_MODEL}" else I18n.t("구독이 비활성 상태입니다. 홈 탭에서 구독을 시작하거나 상태를 새로고침하세요."),
+                    if (settings.subActive) I18n.t("AI 구독 연결됨") else I18n.t("구독이 비활성 상태입니다. 홈 탭에서 구독을 시작하거나 상태를 새로고침하세요."),
                     fontSize = 12.5.sp, color = if (settings.subActive) Green else Amber,
                 )
             } else {
