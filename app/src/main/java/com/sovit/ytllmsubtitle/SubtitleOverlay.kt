@@ -23,6 +23,7 @@ class SubtitleOverlay(
     private val ctx: Context,
     private val onToggle: () -> Unit,
     private val onMoved: (Float, Float, Float) -> Unit,
+    private val onDismiss: () -> Unit = {},
 ) {
     var xFrac: Float = 0f
     var yFrac: Float = 0.12f    // landscape / fullscreen
@@ -53,6 +54,7 @@ class SubtitleOverlay(
     private var root: TextView? = null
     private var rootLp: WindowManager.LayoutParams? = null
     private var pill: TextView? = null
+    private var dropTarget: TextView? = null
     private var attached = false
     private var fontSp = 22
     private var lastText = ""
@@ -156,21 +158,52 @@ class SubtitleOverlay(
                 x = dp(6)
                 y = 0
             }
+            var dismissArmed = false
+            fun showPillDismiss(on: Boolean) {
+                if (on == dismissArmed) return
+                dismissArmed = on
+                p.text = I18n.t(if (on) "끄기" else "자막")
+                p.background = bg(Color.parseColor(if (on) "#CCB3261E" else "#CC1E1E1E"), 18)
+                updateDropTarget(on)
+            }
             p.setOnTouchListener(object : View.OnTouchListener {
                 var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
                 override fun onTouch(v: View, e: MotionEvent): Boolean {
                     return when (e.action) {
-                        MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = plp.x; startY = plp.y; moved = false; true }
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = e.rawX; downY = e.rawY; startX = plp.x; startY = plp.y
+                            moved = false; dismissArmed = false
+                            true
+                        }
                         MotionEvent.ACTION_MOVE -> {
                             val dx = e.rawX - downX; val dy = e.rawY - downY
                             if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
                             if (moved) {
-                                plp.x = startX - dx.toInt(); plp.y = startY + dy.toInt()
+                                showDropTarget()
+                                val (sw2, sh2) = screenSize()
+                                val w2 = maxOf(1, sw2); val h2 = maxOf(1, sh2)
+                                // gravity END|CENTER_VERTICAL: x is offset from the right edge, y from screen center
+                                val maxX = (w2 - v.width - dp(4)).coerceAtLeast(0)
+                                val maxY = (h2 / 2 - v.height - dp(6)).coerceAtLeast(0)
+                                plp.x = (startX - dx.toInt()).coerceIn(0, maxX)
+                                plp.y = (startY + dy.toInt()).coerceIn(-maxY, maxY)
+                                showPillDismiss(h2 / 2f + plp.y >= h2 * 0.86f)
                                 try { wm.updateViewLayout(v, plp) } catch (_: Throwable) {}
                             }
                             true
                         }
-                        MotionEvent.ACTION_UP -> { if (!moved) v.performClick(); true }
+                        MotionEvent.ACTION_UP -> {
+                            hideDropTarget()
+                            if (!moved) {
+                                showPillDismiss(false)
+                                v.performClick()
+                            } else if (dismissArmed) {
+                                showPillDismiss(false)
+                                onDismiss()
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> { showPillDismiss(false); hideDropTarget(); true }
                         else -> false
                     }
                 }
@@ -220,6 +253,54 @@ class SubtitleOverlay(
         }
     }
 
+    /** Drop-target guide shown at the bottom while the pill is being dragged. */
+    private fun showDropTarget() {
+        if (dropTarget != null) return
+        try {
+            val tv = TextView(ctx).apply {
+                text = I18n.t("여기로 끌어서 끄기")
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = bg(Color.parseColor("#B3101010"), 24).apply {
+                    setStroke(dp(2), Color.parseColor("#66FFFFFF"))
+                }
+                setPadding(dp(22), dp(12), dp(22), dp(12))
+                gravity = Gravity.CENTER
+            }
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(70)
+            }
+            wm.addView(tv, lp)
+            dropTarget = tv
+        } catch (_: Throwable) {}
+    }
+
+    private fun updateDropTarget(armed: Boolean) {
+        val tv = dropTarget ?: return
+        try {
+            tv.text = I18n.t(if (armed) "놓으면 꺼짐" else "여기로 끌어서 끄기")
+            tv.background = bg(Color.parseColor(if (armed) "#CCB3261E" else "#B3101010"), 24).apply {
+                setStroke(dp(2), Color.parseColor(if (armed) "#FFFFFFFF" else "#66FFFFFF"))
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun hideDropTarget() {
+        try { dropTarget?.let { wm.removeView(it) } } catch (_: Throwable) {}
+        dropTarget = null
+    }
+
     private fun applyVisibility() {
         val vis = if (enabled) View.VISIBLE else View.GONE
         root?.visibility = vis
@@ -228,6 +309,7 @@ class SubtitleOverlay(
 
     fun detach() {
         if (!attached) return
+        hideDropTarget()
         try { root?.let { wm.removeView(it) } } catch (_: Throwable) {}
         try { pill?.let { wm.removeView(it) } } catch (_: Throwable) {}
         root = null; pill = null; attached = false

@@ -121,6 +121,7 @@ object I18n {
         "유튜브에서 영상을 재생하면 자동으로 자막을 찾아요." to "Subtitles are found automatically when you play a video in YouTube.",
         "제목이 번역돼 자동 인식이 안 되면, 유튜브 공유 버튼 → 'AI 자막 리번역'을 누르세요. 그 영상은 기억됩니다." to "If a translated title isn't recognized automatically, tap Share in YouTube → 'AI Subtitle Translator'. The video will be remembered.",
         "자막 박스와 오른쪽 '자막' 버튼은 손가락으로 끌어서 옮길 수 있어요." to "Drag the subtitle box or the pill button on the right to move them.",
+        "'자막' 버튼을 화면 아래로 끌어 내리면 자막이 꺼져요." to "Drag the pill down to the bottom edge to turn subtitles off.",
         "전체 화면(가로)에서는 자막이 화면 폭에 맞게 길게 펼쳐집니다." to "In fullscreen (landscape), subtitles stretch across the screen width.",
         "번역" to "Translation",
         "번역할 언어" to "Translate to",
@@ -201,6 +202,9 @@ object I18n {
         "번역 중" to "Translating",
         "공유된 영상 로딩 중…" to "Loading shared video…",
         "자막" to "Subtitles",
+        "끄기" to "Off",
+        "여기로 끌어서 끄기" to "Drag here to turn off",
+        "놓으면 꺼짐" to "Release to turn off",
         // LLM errors
         "LLM 응답이 비어 있습니다." to "LLM response is empty.",
         "LLM 응답을 JSON으로 해석하지 못했습니다." to "Couldn't parse the LLM response as JSON.",

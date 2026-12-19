@@ -68,10 +68,10 @@ class YtSubService : Service() {
         settings = SettingsStore.load(this)
         I18n.lang = I18n.resolve(settings.appLang)
         translator = Translator(this)
-        overlay = SubtitleOverlay(this, { toggleSubtitles() }) { x, yLand, yPort ->
+        overlay = SubtitleOverlay(this, { toggleSubtitles() }, { x, yLand, yPort ->
             settings = settings.copy(ovXFrac = x, ovYFrac = yLand, ovYFracP = yPort)
             SettingsStore.save(this, settings)
-        }
+        }, onDismiss = { stopSubtitles() })
         overlay.xFrac = settings.ovXFrac
         overlay.yFrac = settings.ovYFrac
         overlay.yFracP = settings.ovYFracP
@@ -126,6 +126,11 @@ class YtSubService : Service() {
         settings.overlayOn = !settings.overlayOn
         SettingsStore.save(this, settings)
         overlay.enabled = settings.overlayOn
+    }
+
+    /** Dragging the floating '자막' pill down to the bottom edge turns the subtitle service off. */
+    private fun stopSubtitles() {
+        stopSelf()
     }
 
     private fun createChannel() {
