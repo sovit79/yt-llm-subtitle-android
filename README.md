@@ -12,6 +12,7 @@
 - **키는 앱에 없다** — OpenCode 키는 Cloudflare Worker 시크릿에만 있고, 앱은 Worker만 호출합니다
 - **데모 영상**: [youtu.be/GeLw6RCnd0k](https://www.youtube.com/watch?v=GeLw6RCnd0k) — 앱 권한 사용 모습(접근성 서비스 + 포그라운드 서비스 알림 + 번역 자막 오버레이)
 - **소개 글**: [유튜브 앱 자막, 내 LLM으로 번역해 화면 위에 띄우는 안드로이드 앱 만들었다 (티스토리)](https://sovit79.tistory.com/247)
+- **업데이트 글 (1.0.2)**: [유튜브 자막 번역 앱 1.0.2 업데이트 — 플로팅 '자막' 버튼, 끌어서 끄기 (티스토리)](https://sovit79.tistory.com/249)
 
 ## 스크린샷
 
