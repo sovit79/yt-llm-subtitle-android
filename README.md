@@ -91,13 +91,14 @@ cd yt-llm-subtitle-android
 
 | 주장 | 판정 기준 | 관찰 (2026-12-18) |
 |---|---|---|
-| 릴리스 빌드 성공 | `:app:bundleRelease` BUILD SUCCESSFUL | `app-release.aab` 7,657,103 B · `app-release.apk` 21,876,813 B (versionName 1.0.1 / versionCode 2) |
+| 릴리스 빌드 성공 | `:app:bundleRelease` BUILD SUCCESSFUL | `app-release.aab` 7,658,289 B (versionName 1.0.2 / versionCode 3; 1.0.1은 7,657,103 B) |
 | 실기기 설치·버전 | `adb shell dumpsys package` versionName | Galaxy Z Fold7(SM-F966N), versionName `1.0.1`, versionCode `2` |
 | 구독 경로 번역 | Worker 경유로 자막 번역 완료 | 13시간 영상 `DU7LN966SlE` 5,365줄 전체 번역 · `jNQXAC9IVRw` 5줄 번역 |
 | 구독 검증 API | 서버가 Play Developer API로 토큰 확인 | 잘못된 토큰 → `{"active":false,"state":"NOT_FOUND"}` · 시크릿 키 미설정 아님(`/health` ok) |
 | 오버레이 드래그 | 자막 박스 위치 변화 + 저장 | 가로 방향 실기기에서 `lp y 136 → 484`, `ovYFrac 0.448` 저장 후 재진입 시 복원 |
 | 포그라운드 서비스 | 알림 상시 표시 | 알림창에 "AI 자막 리번역" 진행 알림 확인(데모 영상 0:04) |
-| Play 내부 테스트 | Play Console 트랙 상태 | 내부 테스트 1.0.1 배포(12월 18일 16:31, "내부 테스터에게 제공됨") |
+| Play 내부 테스트 | Play Console 트랙 상태 | 1.0.2(버전 코드 3) 배포(12월 19일 14:22, "내부 테스터에게 제공됨"). 이전 1.0.1은 12월 18일 16:31 |
+| 드래그로 끄기 | 필을 아래로 끌어 놓으면 서비스 종료 | 드래그 중 타깃 `여기로 끌어서 끄기` 표시, 아래 14%에서 `놓으면 꺼짐`/`끄기`로 전환, 손 떼면 오버레이 윈도우 0개(실기기 캡처: `docs/images/blog102-*.png`) |
 
 ## 함정 (직접 겪은 것)
 
