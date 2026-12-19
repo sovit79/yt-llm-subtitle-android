@@ -148,12 +148,17 @@ class YtSubService : Service() {
             this, 1, Intent(this, YtSubService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val openYt = PendingIntent.getActivity(
+            this, 2, youtubeLaunchIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(I18n.t("AI 자막 리번역"))
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, I18n.t("유튜브 열기"), openYt).build())
             .addAction(Notification.Action.Builder(null, I18n.t("중지"), stop).build())
             .build()
     }

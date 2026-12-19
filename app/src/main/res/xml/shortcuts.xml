@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Long-press the app icon: start subtitles and jump straight to YouTube -->
+    <shortcut
+        android:shortcutId="quick_start_youtube"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_start_short"
+        android:shortcutLongLabel="@string/shortcut_quick_start_long">
+        <intent
+            android:action="com.sovit.ytllmsubtitle.QUICK_START"
+            android:targetPackage="com.sovit.ytllmsubtitle"
+            android:targetClass="com.sovit.ytllmsubtitle.MainActivity" />
+    </shortcut>
+</shortcuts>

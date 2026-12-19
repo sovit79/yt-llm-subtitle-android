@@ -93,6 +93,8 @@ object I18n {
         "자막 끄기" to "Stop subtitles",
         "월 구독하고 시작하기" to "Subscribe to start",
         "자막 시작하기" to "Start subtitles",
+        "자막 켜고 유튜브 열기" to "Start subtitles & open YouTube",
+        "유튜브 열기" to "Open YouTube",
         "이 앱은 월 구독 후에만 자막이 켜집니다. (설치만으로는 동작하지 않아요)" to "Subtitles require an active monthly subscription.",
         "무제한 구독" to "Unlimited subscription",
         "OpenCode 최신 모델로 무제한 자막 번역" to "Unlimited subtitle translation with the latest OpenCode model",

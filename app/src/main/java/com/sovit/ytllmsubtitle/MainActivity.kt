@@ -102,9 +102,14 @@ val Line = Color(0xFF242B38)
 class MainActivity : ComponentActivity() {
     private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    companion object {
+        /** Launcher-icon shortcut / quick action: start the subtitle service and jump to YouTube. */
+        const val ACTION_QUICK_START = "com.sovit.ytllmsubtitle.QUICK_START"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (handleShareIntent(intent)) {
+        if (handleQuickStart(intent) || handleShareIntent(intent)) {
             finish()
             overridePendingTransition(0, 0)
             return
@@ -118,7 +123,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (handleShareIntent(intent)) finish()
+        if (handleQuickStart(intent) || handleShareIntent(intent)) finish()
+    }
+
+    /**
+     * Launcher icon shortcut ("자막 켜고 유튜브"): when a subscription is active and the overlay
+     * permission is granted, start the subtitle service and open YouTube in one tap, then close.
+     * Otherwise return false so the normal home screen opens (subscription / permissions flow).
+     */
+    private fun handleQuickStart(intent: Intent?): Boolean {
+        if (intent?.action != ACTION_QUICK_START) return false
+        val s = SettingsStore.load(this)
+        val subActive = s.subActive && s.subToken.isNotBlank()
+        if (!subActive || !isOverlayGranted(this)) return false
+        if (YtSubService.instance == null) YtSubService.start(this)
+        launchYouTubeApp(this)
+        return true
     }
 
     /** Handles a shared/opened YouTube link: remembers the video id and pokes the overlay service. */
@@ -158,6 +178,22 @@ fun isNotificationListenerEnabled(ctx: Context): Boolean {
     val short = ComponentName(ctx, YtSubNotificationListener::class.java).flattenToShortString()
     val cur = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
     return cur.split(':').any { it.equals(expected, true) || it.equals(short, true) || it.contains("${ctx.packageName}/.YtSubNotificationListener") }
+}
+
+/** Intent that opens the YouTube app (falls back to the mobile site). */
+fun youtubeLaunchIntent(ctx: Context): Intent {
+    val pkgMgr = ctx.packageManager
+    pkgMgr.getLaunchIntentForPackage(YtSubService.YT_PACKAGE)?.let {
+        return it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    }
+    val deep = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://")).setPackage(YtSubService.YT_PACKAGE)
+    if (deep.resolveActivity(pkgMgr) != null) return deep.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+}
+
+/** Opens the YouTube app; returns false if nothing can handle it. */
+fun launchYouTubeApp(ctx: Context): Boolean {
+    return try { ctx.startActivity(youtubeLaunchIntent(ctx)); true } catch (_: Throwable) { false }
 }
 
 @Composable
@@ -366,6 +402,26 @@ private fun HomeTab(
                         if (running) I18n.t("자막 끄기") else if (!subActive) I18n.t("월 구독하고 시작하기") else I18n.t("자막 시작하기"),
                         fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     )
+                }
+                if (subActive) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (!running) {
+                                onStart()
+                                if (overlayOk) launchYouTubeApp(ctx)
+                            } else launchYouTubeApp(ctx)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (running) I18n.t("유튜브 열기") else I18n.t("자막 켜고 유튜브 열기"),
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
                 if (!running && !subActive) {
                     Spacer(Modifier.height(6.dp))

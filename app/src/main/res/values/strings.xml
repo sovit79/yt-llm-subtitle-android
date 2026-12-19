@@ -3,4 +3,6 @@
     <string name="app_name">AI 자막 리번역</string>
     <string name="accessibility_label">유튜브 앱 감지 (AI 자막 리번역)</string>
     <string name="listener_label">미디어 세션 접근 (AI 자막 리번역)</string>
+    <string name="shortcut_quick_start_short">자막 켜고 유튜브</string>
+    <string name="shortcut_quick_start_long">자막 켜고 유튜브 열기</string>
 </resources>
