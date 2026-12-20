@@ -688,6 +688,24 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             ValueSlider(I18n.t("글자 크기"), "${settings.fontSize}sp", settings.fontSize.toFloat(), 14f..40f) {
                 save(settings.copy(fontSize = it.toInt()))
             }
+            ValueSlider(I18n.t("배경 불투명도"), "${settings.bgOpacity}%", settings.bgOpacity.toFloat(), 0f..100f) {
+                save(settings.copy(bgOpacity = it.toInt()))
+            }
+            Text(I18n.t("글자 색"), fontSize = 14.sp, color = Ink)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                listOf("FFFFFF" to "흰색", "FFE45C" to "노랑", "7CFF8A" to "초록", "6FE3FF" to "하늘", "FF8AC8" to "분홍").forEach { (hex, name) ->
+                    val sel = settings.textColor.equals(hex, true)
+                    val swatch = Color(android.graphics.Color.parseColor("#$hex"))
+                    OutlinedButton(
+                        onClick = { save(settings.copy(textColor = hex)) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(if (sel) 2.dp else 1.dp, if (sel) swatch else Line),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text(name, fontSize = 12.sp, color = swatch) }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             ValueSlider(I18n.t("싱크 조절"), "${settings.syncMs}ms", settings.syncMs.toFloat(), -5000f..5000f) {
                 save(settings.copy(syncMs = (it / 100).toLong() * 100))
             }
@@ -698,6 +716,24 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             SwitchRow(I18n.t("문장 단위로 잘게 쪼개 싱크 맞추기"), settings.preciseSync) { save(settings.copy(preciseSync = it)) }
             SwitchRow(I18n.t("자막 표시"), settings.overlayOn) { save(settings.copy(overlayOn = it)) }
             Text(I18n.t("자막 위치는 유튜브 화면에서 자막 박스를 손가락으로 끌어 옮길 수 있어요."), fontSize = 11.5.sp, color = Muted)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingCard(I18n.t("문제 해결")) {
+            Text(I18n.t("자막이 안 나오거나 영상 인식이 안 되면 캐시를 지우고 처음부터 다시 시작하세요."), fontSize = 11.5.sp, color = Muted)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { YtSubService.reanalyzeNow(ctx) },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) { Text(I18n.t("현재 영상 다시 분석"), fontSize = 12.5.sp) }
+                OutlinedButton(
+                    onClick = { YtSubService.resetAndRestart(ctx) },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) { Text(I18n.t("캐시 삭제 후 재시작"), fontSize = 12.5.sp) }
+            }
         }
 
         if (BuildConfig.DEBUG) {

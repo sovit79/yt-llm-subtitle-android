@@ -58,6 +58,8 @@ class SubtitleOverlay(
     private var attached = false
     private var fontSp = 22
     private var lastText = ""
+    private var bgAlpha: Int = 0xA6
+    private var textColor: Int = Color.WHITE
     var enabled: Boolean = true
         set(v) { field = v; ui.post { applyVisibility() } }
 
@@ -72,11 +74,11 @@ class SubtitleOverlay(
             val (sw, sh) = screenSize()
             lastW = sw; lastH = sh
             val tv = TextView(ctx).apply {
-                setTextColor(Color.WHITE)
+                setTextColor(textColor)
                 setShadowLayer(4f, 0f, 2f, Color.BLACK)
                 includeFontPadding = true
                 setLineSpacing(0f, 1.1f)
-                background = bg(Color.parseColor("#A6000000"), 10)
+                background = bg(Color.argb(bgAlpha, 0, 0, 0), 10)
                 val hp = dp(12); val vp = dp(7)
                 setPadding(hp, vp, hp, vp)
                 gravity = Gravity.CENTER
@@ -319,6 +321,22 @@ class SubtitleOverlay(
         fontSp = sp.coerceIn(12, 56)
     }
 
+    /** Overlay colors: [bgOpacityPercent] 0..100 black background opacity, [colorHex] RRGGBB text color. */
+    fun setAppearance(bgOpacityPercent: Int, colorHex: String) {
+        val a = (bgOpacityPercent.coerceIn(0, 100) * 255 / 100)
+        val hex = colorHex.trim().removePrefix("#")
+        val c = try { Color.parseColor("#" + hex.padStart(6, '0').takeLast(6)) } catch (_: Throwable) { Color.WHITE }
+        if (a == bgAlpha && c == textColor) return
+        bgAlpha = a
+        textColor = c
+        lastText = ""
+        ui.post {
+            val tv = root ?: return@post
+            tv.setTextColor(textColor)
+            tv.background = bg(Color.argb(bgAlpha, 0, 0, 0), 10)
+        }
+    }
+
     fun setText(orig: String, trans: String, mode: String) {
         val key = "$orig\u0001$trans\u0001$mode\u0001$fontSp"
         if (key == lastText) return
@@ -346,7 +364,7 @@ class SubtitleOverlay(
             val idx = sp.toString().indexOf('\n')
             if (idx >= 0) {
                 sp.setSpan(RelativeSizeSpan(fontSpRatioOrig()), 0, idx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sp.setSpan(ForegroundColorSpan(Color.parseColor("#CCE6E6E6")), 0, idx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sp.setSpan(ForegroundColorSpan(Color.argb(0xCC, Color.red(textColor), Color.green(textColor), Color.blue(textColor))), 0, idx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSp.toFloat())

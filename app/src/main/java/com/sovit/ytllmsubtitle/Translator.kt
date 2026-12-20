@@ -68,6 +68,16 @@ object TranslationStore {
             file(ctx, key).writeText(o.toString())
         } catch (_: Throwable) { }
     }
+
+    /** Deletes every cached cue/translation file. Returns the number of files removed. */
+    fun clearAll(ctx: Context): Int {
+        return try {
+            val files = dir(ctx).listFiles() ?: return 0
+            var n = 0
+            for (f in files) if (f.name.endsWith(".json") && f.delete()) n++
+            n
+        } catch (_: Throwable) { 0 }
+    }
 }
 
 class Translator(private val ctx: Context) {
@@ -123,14 +133,25 @@ class Translator(private val ctx: Context) {
 
     private suspend fun callWithRetry(s: SubSettings, system: String, user: String): String = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
-        for (attempt in 0 until 3) {
+        var attempt = 0
+        while (attempt < 6) {
             try {
                 return@withContext callOnce(s, system, user)
             } catch (e: Throwable) {
                 lastError = e
                 val m = e.message ?: ""
-                if (m.contains("HTTP 4")) throw e
+                val code = Regex("HTTP (\\d{3})").find(m)?.groupValues?.get(1)?.toIntOrNull()
+                if (code == 429) {
+                    // Per-license concurrency limit: the proxy frees a slot when the previous request
+                    // finishes, so wait a bit and try again instead of failing the chunk.
+                    val wait = listOf(4_000L, 10_000L, 20_000L, 30_000L, 45_000L).getOrElse(attempt) { 60_000L }
+                    delay(wait + (0L..3000L).random())
+                    attempt++
+                    continue
+                }
+                if (code != null && code in 400..499) throw e
                 delay(700L * (attempt + 1))
+                attempt++
             }
         }
         throw lastError ?: RuntimeException(I18n.t("LLM 요청 실패"))

@@ -164,7 +164,10 @@ object YoutubeClient {
                     .header("Accept-Language", "ko-KR,ko;q=0.9")
                     .post(body).build()
                 http.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) return@withContext emptyList()
+                    if (!res.isSuccessful) {
+                        android.util.Log.w("YoutubeClient", "search HTTP ${res.code}")
+                        return@withContext emptyList()
+                    }
                     val text = res.body?.string() ?: return@withContext emptyList()
                     val data = JSONObject(text)
                     val out = ArrayList<SearchHit>()
@@ -172,7 +175,10 @@ object YoutubeClient {
                     android.util.Log.i("YoutubeClient", "search hits=${out.map { it.videoId + ":" + it.title.take(20) }}")
                     out
                 }
-            } catch (_: Throwable) { emptyList() }
+            } catch (e: Throwable) {
+                android.util.Log.w("YoutubeClient", "search failed: $e")
+                emptyList()
+            }
         }
 
     suspend fun fetchPanelCues(videoId: String, langCode: String, clientVersion: String): List<Cue> =

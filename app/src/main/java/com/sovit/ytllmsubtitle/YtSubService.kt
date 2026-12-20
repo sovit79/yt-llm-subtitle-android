@@ -55,6 +55,9 @@ class YtSubService : Service() {
     @Volatile private var analysisForTitle: String = ""
     @Volatile private var pendingTicks: Int = 0
     @Volatile private var lastOverlayEnabled: Boolean = true
+    /** True while a shared video is being loaded; pollLoop must not cancel it with its own analysis. */
+    @Volatile private var manualShareActive: Boolean = false
+    @Volatile private var shareGen: Int = 0
     private var lastDebugLog = 0L
     private var lastPlayerCheck = 0L
     @Volatile private var playerOnCached = true
@@ -77,6 +80,7 @@ class YtSubService : Service() {
         overlay.yFracP = settings.ovYFracP
         overlay.enabled = settings.overlayOn
         overlay.setFontSize(settings.fontSize)
+        overlay.setAppearance(settings.bgOpacity, settings.textColor)
         createChannel()
         startForeground(NOTIF_ID, buildNotification(I18n.t("유튜브를 열고 영상을 재생하세요")))
         overlay.attach()
@@ -114,11 +118,13 @@ class YtSubService : Service() {
         I18n.lang = I18n.resolve(settings.appLang)
         overlay.enabled = settings.overlayOn
         overlay.setFontSize(settings.fontSize)
+        overlay.setAppearance(settings.bgOpacity, settings.textColor)
         overlay.setPosition(settings.ovXFrac, settings.ovYFrac, settings.ovYFracP)
         lastOverlayKey.set(0)
-        // cache key relevant settings changed → re-analyze current video
+        // cache key relevant settings changed → re-analyze current video.
+        // Pass the already-resolved video id as the hint so a localized title doesn't force a title search.
         if (old.cacheKey(videoId) != settings.cacheKey(videoId) && sessionTitle.isNotEmpty()) {
-            startAnalysis(sessionTitle, null)
+            startAnalysis(sessionTitle, videoId.ifBlank { sessionHintId }, sessionDurationMs, sessionArtist)
         }
     }
 
@@ -131,6 +137,19 @@ class YtSubService : Service() {
     /** Dragging the floating '자막' pill down to the bottom edge turns the subtitle service off. */
     private fun stopSubtitles() {
         stopSelf()
+    }
+
+    /** Settings → '현재 영상 다시 분석': drop the current result and run the analysis again. */
+    fun reanalyze() {
+        if (sessionTitle.isBlank()) {
+            val msg = I18n.t("유튜브에서 영상을 재생한 뒤 다시 시도해 주세요")
+            notifyStatus(msg); SettingsStore.setStatus(this, msg, "", "")
+            return
+        }
+        manualShareActive = false
+        pendingTicks = 0
+        analysisForTitle = sessionTitle
+        startAnalysis(sessionTitle, videoId.ifBlank { sessionHintId }, sessionDurationMs, sessionArtist)
     }
 
     private fun createChannel() {
@@ -249,7 +268,7 @@ class YtSubService : Service() {
                             sessionHintId = hintId
                             Log.i(TAG, "media session title=$t mediaId=$mediaId dur=$sessionDurationMs artist=$sessionArtist hint=$hintId")
                         }
-                        if (t.isNotBlank() && t == sessionTitle && analysisForTitle != t) {
+                        if (t.isNotBlank() && t == sessionTitle && analysisForTitle != t && !manualShareActive) {
                             pendingTicks++
                             if (pendingTicks >= 2) {
                                 val dm = resources.displayMetrics
@@ -382,6 +401,7 @@ class YtSubService : Service() {
         // 3) search by (possibly localized) title and match by exact title or duration
         if (vid.isEmpty()) {
             val hits = YoutubeClient.searchVideos(title, 5)
+            Log.i(TAG, "search '$title' hits=${hits.map { it.videoId }}")
             val fetched = ArrayList<Pair<SearchHit, WatchInfo>>()
             for (h in hits) {
                 val wi = YoutubeClient.fetchWatchInfo(h.videoId)
@@ -391,6 +411,7 @@ class YtSubService : Service() {
             val chosen = fetched.firstOrNull { (_, w) -> titleOk(w) && durOk(w) }
                 ?: fetched.firstOrNull { (_, w) -> titleOk(w) }
                 ?: fetched.firstOrNull { (_, w) -> durOk(w) }
+            chosen?.let { (_, w) -> Log.i(TAG, "search candidates=" + fetched.map { "${it.first.videoId}:len=${it.second.lengthSeconds}:sameDur=${durOk(it.second)}:sameTitle=${titleOk(it.second)}" }) }
             if (chosen != null) {
                 vid = chosen.first.videoId
                 info = chosen.second
@@ -399,24 +420,53 @@ class YtSubService : Service() {
                 Log.i(TAG, "resolution failed: no candidate matched title/duration for '$title'")
             }
         }
+        // 4) fallback: the localized title is often not searchable — search the channel name and match by duration
+        if (vid.isEmpty() && artist.isNotBlank()) {
+            val hits2 = YoutubeClient.searchVideos(artist, 5)
+            Log.i(TAG, "artist search '$artist' hits=${hits2.map { it.videoId }}")
+            val fetched2 = ArrayList<Pair<SearchHit, WatchInfo>>()
+            for (h in hits2) {
+                val wi = YoutubeClient.fetchWatchInfo(h.videoId)
+                if (wi != null) fetched2.add(h to wi)
+                if (fetched2.size >= 5) break
+            }
+            val pick2 = fetched2.firstOrNull { (_, w) -> durOk(w) && titleOk(w) }
+                ?: fetched2.firstOrNull { (_, w) -> durOk(w) }
+            if (pick2 != null) {
+                vid = pick2.first.videoId
+                info = pick2.second
+                Log.i(TAG, "artist pick=$vid dur=${durOk(pick2.second)} title=${titleOk(pick2.second)}")
+            }
+        }
         if (vid.isEmpty() || info == null) {
             val msg = I18n.t("영상 자동 인식 실패 · 유튜브 공유 → AI 자막 리번역 선택")
             notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
             return
         }
+        // Remember this localized title → vid so later re-analyses (language change, replay) skip the search.
+        saveTitleMap(title, vid)
+        sessionHintId = vid
         processVideo(vid, info, title)
     }
 
-    private suspend fun analyzeManual(vid: String) {
+    private suspend fun analyzeManual(vid: String, gen: Int) {
         val title = sessionTitle
-        val info = YoutubeClient.fetchWatchInfo(vid)
-        if (info == null) {
-            val msg = I18n.t("공유된 영상 페이지를 불러오지 못했습니다")
-            notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
-            return
+        try {
+            val info = YoutubeClient.fetchWatchInfo(vid)
+            if (info == null) {
+                val msg = I18n.t("공유된 영상 페이지를 불러오지 못했습니다")
+                notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
+                return
+            }
+            if (title.isNotBlank()) saveTitleMap(title, vid)
+            // The share solved the video id: keep it as the hint so a later re-analysis (e.g. after a
+            // language change) can't fall back to the unreliable localized-title search.
+            sessionHintId = vid
+            processVideo(vid, info, title.ifBlank { info.title })
+            analysisForTitle = sessionTitle
+        } finally {
+            if (shareGen == gen) manualShareActive = false
         }
-        if (title.isNotBlank()) saveTitleMap(title, vid)
-        processVideo(vid, info, title.ifBlank { info.title })
     }
 
     private suspend fun processVideo(vid: String, info: WatchInfo, title: String) {
@@ -459,10 +509,17 @@ class YtSubService : Service() {
         translations = if (cached != null) cached.translations.toMutableList() else MutableList(useCues.size) { "" }
         if (same) {
             translations = useCues.map { it.text }
-            TranslationStore.save(this, key, useCues, translations, settings.targetLang, track.languageCode, true)
+            // Store cues only (completed=false) so a same-language run never looks like a finished translation.
+            TranslationStore.save(this, key, useCues, emptyList(), settings.targetLang, track.languageCode, false)
             val msg = I18n.t("번역 불필요 (이미 같은 언어) · 자막 {n}줄").replace("{n}", useCues.size.toString())
             notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
             return
+        }
+        // Older builds saved the source text as "completed" translations for same-language runs; drop such a cache.
+        if (cached != null && cached.completed && looksLikeSourceCopy(cached)) {
+            Log.i(TAG, "discarding same-language cache for $vid")
+            cached = null
+            translations = MutableList(useCues.size) { "" }
         }
         if (cached?.completed == true && translations.count { it.isNotEmpty() } >= useCues.size) {
             val msg = I18n.t("저장된 번역 불러옴 · 자막 {n}줄").replace("{n}", useCues.size.toString())
@@ -495,11 +552,28 @@ class YtSubService : Service() {
             },
         )
         translations = finalTr
-        TranslationStore.save(this, key, useCues, finalTr, settings.targetLang, track.languageCode, true)
         val filled = finalTr.count { it.isNotEmpty() }
-        val msg = I18n.t("번역 완료 · 자막 {n}줄").replace("{n}", useCues.size.toString())
+        val complete = useCues.isNotEmpty() && filled >= useCues.size
+        // Only mark the cache completed when every line is translated; otherwise the next attempt resumes.
+        TranslationStore.save(this, key, useCues, finalTr, settings.targetLang, track.languageCode, complete)
+        val msg = if (complete) I18n.t("번역 완료 · 자막 {n}줄").replace("{n}", useCues.size.toString())
+        else I18n.t("번역 일부 완료 {a}/{n} · 다시 연결되면 이어집니다").replace("{a}", filled.toString()).replace("{n}", useCues.size.toString())
         notifyStatus(msg)
         SettingsStore.setStatus(this, msg, title, "$filled/${useCues.size}")
+    }
+
+    /** True when stored "translations" are just the source cues copied verbatim (same-language run). */
+    private fun looksLikeSourceCopy(c: CachedSub): Boolean {
+        if (c.translations.size < c.cues.size || c.cues.size < 3) return false
+        var nonEmpty = 0
+        var identical = 0
+        for (i in c.cues.indices) {
+            val t = c.translations[i].trim()
+            if (t.isEmpty()) continue
+            nonEmpty++
+            if (t == c.cues[i].text.trim()) identical++
+        }
+        return nonEmpty == 0 || (nonEmpty >= 3 && identical >= nonEmpty * 0.9)
     }
 
     private fun loadTitleMap(): Map<String, String> {
@@ -524,13 +598,15 @@ class YtSubService : Service() {
     private fun startManualShare(vid: String) {
         Log.i(TAG, "manual share id=$vid")
         analysisJob?.cancel()
+        val gen = ++shareGen
+        manualShareActive = true
         pendingTicks = 0
         analysisForTitle = sessionTitle
         notifyStatus(I18n.t("공유된 영상 로딩 중…"))
         SettingsStore.setStatus(this, I18n.t("공유된 영상 로딩 중…"), sessionTitle, "")
         analysisJob = scope.launch {
             try {
-                analyzeManual(vid)
+                analyzeManual(vid, gen)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -553,7 +629,10 @@ class YtSubService : Service() {
         }
         if (tc.isEmpty() || tg.isEmpty()) return false
         if (tc == tg) return true
+        // Only compare zh script variants when BOTH sides are Chinese. Otherwise a Chinese
+        // source with any non-Chinese target (ko/en/…) wrongly returned true and skipped translation.
         if (tc.startsWith("zh") || tg.startsWith("zh")) {
+            if (!tc.startsWith("zh") || !tg.startsWith("zh")) return false
             val trackTrad = Regex("hant|tw|hk|mo").containsMatchIn(tc)
             val targetTrad = Regex("hant|tw|hk|mo").containsMatchIn(tg)
             return trackTrad == targetTrad
@@ -582,6 +661,23 @@ class YtSubService : Service() {
 
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, YtSubService::class.java))
+        }
+
+        /** Settings → '캐시 삭제 후 재시작': wipe cached subtitles/translations + remembered video ids, then restart. */
+        fun resetAndRestart(ctx: Context) {
+            val removed = TranslationStore.clearAll(ctx)
+            ctx.getSharedPreferences("ytsub_prefs", Context.MODE_PRIVATE).edit()
+                .remove("title_map").remove("pending_video").remove("handled_share").apply()
+            Log.i(TAG, "reset requested: cleared $removed cache files")
+            ctx.stopService(Intent(ctx, YtSubService::class.java))
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ start(ctx) }, 600)
+        }
+
+        /** Settings → '현재 영상 다시 분석' (starts the service if it isn't running). */
+        fun reanalyzeNow(ctx: Context) {
+            val svc = instance
+            if (svc == null) { start(ctx); return }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.reanalyze() }
         }
     }
 }

@@ -13,6 +13,10 @@ data class SubSettings(
     var displayMode: String = "translated", // translated | both | original
     var syncMs: Long = 0L,
     var fontSize: Int = 22,
+    /** Overlay background opacity in percent (0 = fully transparent, 100 = solid black). */
+    var bgOpacity: Int = 65,
+    /** Overlay text color as RRGGBB hex. */
+    var textColor: String = "FFFFFF",
     var overlayOn: Boolean = true,
     var preciseSync: Boolean = true,
     var ovXFrac: Float = 0f,
@@ -70,6 +74,8 @@ object SettingsStore {
                 displayMode = o.optString("displayMode", d.displayMode),
                 syncMs = o.optLong("syncMs", d.syncMs),
                 fontSize = o.optInt("fontSize", d.fontSize),
+                bgOpacity = o.optInt("bgOpacity", d.bgOpacity),
+                textColor = o.optString("textColor", d.textColor),
                 overlayOn = o.optBoolean("overlayOn", d.overlayOn),
                 preciseSync = o.optBoolean("preciseSync", d.preciseSync),
                 ovXFrac = o.optDouble("ovXFrac", d.ovXFrac.toDouble()).toFloat(),
@@ -97,6 +103,8 @@ object SettingsStore {
         o.put("displayMode", s.displayMode)
         o.put("syncMs", s.syncMs)
         o.put("fontSize", s.fontSize)
+        o.put("bgOpacity", s.bgOpacity)
+        o.put("textColor", s.textColor)
         o.put("overlayOn", s.overlayOn)
         o.put("preciseSync", s.preciseSync)
         o.put("ovXFrac", s.ovXFrac.toDouble())

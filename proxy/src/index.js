@@ -47,7 +47,11 @@ export class RateLimiter {
     const day = new Date(now).toISOString().slice(0, 10);
     let d = (await this.state.storage.get("d")) || { day, req: 0, chars: 0, active: [] };
     if (d.day !== day) d = { day, req: 0, chars: 0, active: [] };
-    d.active = d.active.filter((t) => now - t < 90000); // 90s slot lifetime
+    // Slots are leases {t, id}: the caller releases them when its upstream call finishes.
+    // The 90s expiry only reclaims slots from crashed/aborted requests.
+    d.active = d.active
+      .map((a) => (a && typeof a === "object" ? a : { t: a, id: "" }))
+      .filter((a) => now - a.t < 90000);
     const limReq = parseInt(this.env.DAILY_REQUESTS || "800", 10);
     const limChars = parseInt(this.env.DAILY_CHARS || "1800000", 10);
     const limConc = parseInt(this.env.MAX_CONCURRENT || "5", 10);
@@ -58,9 +62,18 @@ export class RateLimiter {
       if (d.active.length >= limConc) return json({ ok: false, reason: "concurrency" });
       d.req += 1;
       d.chars += chars;
-      d.active.push(now);
+      const lease = crypto.randomUUID();
+      d.active.push({ t: now, id: lease });
       await this.state.storage.put("d", d);
-      return json({ ok: true, reqLeft: limReq - d.req });
+      return json({ ok: true, reqLeft: limReq - d.req, lease });
+    }
+    if (url.pathname === "/release") {
+      const lease = url.searchParams.get("lease") || "";
+      if (lease) {
+        d.active = d.active.filter((a) => a.id !== lease);
+        await this.state.storage.put("d", d);
+      }
+      return json({ ok: true });
     }
     return json({ ok: true });
   }
@@ -195,6 +208,8 @@ async function handleChat(req, env) {
   const userChars = body.messages.reduce((n, m) => n + m.content.length, 0);
 
   // per-license budget + concurrency
+  let limiterStub = null;
+  let lease = null;
   try {
     const id = env.RATE_LIMITER.idFromName(await sha256Hex(token));
     const stub = env.RATE_LIMITER.get(id);
@@ -206,7 +221,14 @@ async function handleChat(req, env) {
         : "오늘 번역 한도를 모두 사용했습니다. 내일 다시 이어집니다.";
       return json({ error: { message: msg, code: q.reason } }, 429);
     }
+    limiterStub = stub;
+    lease = q.lease || null;
   } catch (_) { /* limiter failure should not block paying users */ }
+
+  const releaseLease = async () => {
+    if (!limiterStub || !lease) return;
+    try { await limiterStub.fetch(`https://do/release?lease=${encodeURIComponent(lease)}`); } catch (_) {}
+  };
 
   const allowed = (env.ALLOWED_MODELS || env.DEFAULT_MODEL || "deepseek-v4.1-flash").split(",").map((s) => s.trim()).filter(Boolean);
   const model = allowed.includes(body.model) ? body.model : (env.DEFAULT_MODEL || allowed[0]);
@@ -231,8 +253,10 @@ async function handleChat(req, env) {
       body: JSON.stringify(forward),
     });
   } catch (_) {
+    await releaseLease();
     return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
   }
+  await releaseLease();
   const text = await upstream.text();
   try {
     const u = JSON.parse(text).usage || {};
