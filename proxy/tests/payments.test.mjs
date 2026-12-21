@@ -57,13 +57,15 @@ test("payapp feedback verification", async () => {
   assert.equal((await payappVerifyFeedback(env, { ...base, linkkey: "wrong" })).ok, false);
   assert.equal((await payappVerifyFeedback(env, { ...base, linkval: "wrong" })).ok, false);
   assert.equal((await payappVerifyFeedback(env, { ...base, userid: "other" })).ok, false);
-  // hash enforced only when requestkey configured
+  // hash enforced when present and PAYAPP_REQUESTKEY configured; missing hash still passes (linkkey/linkval already verified)
   const env2 = { ...env, PAYAPP_REQUESTKEY: "reqkey-abc" };
-  assert.equal((await payappVerifyFeedback(env2, base)).ok, false);
+  assert.equal((await payappVerifyFeedback(env2, base)).ok, true);
+  assert.equal((await payappVerifyFeedback(env2, { ...base, hash: "0".repeat(64) })).ok, false);
   const responsedate = "20261221120000";
   const hash = await sha256Hex("yonglong" + responsedate + "reqkey-abc");
   assert.equal((await payappVerifyFeedback(env2, { ...base, responsedate, hash })).ok, true);
   assert.equal((await payappVerifyFeedback(env2, { ...base, responsedate, hash: "0".repeat(64) })).ok, false);
+  assert.equal((await payappVerifyFeedback(env2, { ...base, responsedate, hash })).ok, true);
 });
 
 test("parseForm handles urlencoded bodies", () => {

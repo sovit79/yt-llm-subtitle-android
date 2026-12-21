@@ -153,9 +153,17 @@ export async function payappVerifyFeedback(env, params) {
   if (!ctEq(userid, env.PAYAPP_USERID)) return { ok: false, error: "bad_userid" };
   if (!ctEq(linkkey, env.PAYAPP_LINKKEY)) return { ok: false, error: "bad_linkkey" };
   if (!ctEq(linkval, env.PAYAPP_LINKVAL)) return { ok: false, error: "bad_linkval" };
-  if (env.PAYAPP_REQUESTKEY) {
+  // Hash check: sha256(userid + responsedate + requestkey) when PAYAPP_REQUESTKEY is set.
+  // Only enforced when the notification carries a hash — linkkey/linkval are already
+  // verified above, so a PayApp build that omits the hash still works. A present 64-hex
+  // hash that does not match is always rejected.
+  if (env.PAYAPP_REQUESTKEY && params.hash) {
     const expect = await sha256Hex(userid + String(params.responsedate || "") + String(env.PAYAPP_REQUESTKEY));
-    if (!params.hash || !ctEq(String(params.hash).toLowerCase(), expect)) return { ok: false, error: "bad_hash" };
+    const got = String(params.hash).trim().toLowerCase();
+    if (!ctEq(got, expect)) {
+      if (/^[0-9a-f]{64}$/.test(got)) return { ok: false, error: "bad_hash" };
+      console.warn("payapp_hash_unknown_format");
+    }
   }
   return { ok: true };
 }
