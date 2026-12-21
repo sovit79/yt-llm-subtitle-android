@@ -148,7 +148,7 @@ docs/images/                   README·스토어용 이미지
 
 ## 라이선스
 
-MIT © 2026 sovit79
+© 2026 sovit79. All rights reserved. 소스는 열람·참고용으로만 공개하며, 복사·수정·재배포·재판매는 서면 허가 없이 금지한다.
 
 ## ☕ 후원 (Solana)
 
