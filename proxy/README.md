@@ -31,3 +31,32 @@ npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
 ```
 
 Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 보기 / 주문 및 구독 관리" 권한을 주고, Google Cloud에서 `androidpublisher.googleapis.com`을 사용 설정해야 합니다.
+
+## Chrome 확장용 선불 크레딧 (v1.9.0)
+
+같은 Worker가 Chrome 확장의 크레딧 결제·라이선스 중계도 담당합니다.
+
+| 이름 | 종류 | 설명 |
+|---|---|---|
+| `STORE` | Durable Object | 라이선스(해시)·주문·크레딧 원장·멱등 키·레이트리밋 |
+| `LICENSE_ENC_KEY` | secret | 주문에 임시 보관하는 라이선스 키 AES-GCM 암호화 키 (32B hex) |
+| `ADMIN_TOKEN` | secret | 관리자 API(`/api/admin/grant|revoke|license|order`) Bearer 토큰 |
+| `PAYAPP_USERID` / `PAYAPP_LINKKEY` / `PAYAPP_LINKVAL` | var/secret/secret | PayApp 가맹점 인증. `PAYAPP_REQUESTKEY`(secret, 선택) 설정 시 웹훅 hash(`sha256(userid+responsedate+requestkey)`)까지 검증 |
+| `PAYPAL_EMAIL` | var | PayPal 표준결제 수취 이메일. `_xclick` + IPN(`ipnpb.paypal.com` 역검증) |
+| `PUBLIC_BASE` | var | 공개 URL (`https://yt-llm-subtitle-proxy.sovit79.workers.dev`) |
+| `CREDITS_PER_1K_TOKENS` | var | 1,000 토큰당 차감 크레딧 (기본 5, 1크레딧≈1원) |
+| `LICENSE_DAILY_REQUESTS` / `LICENSE_DAILY_CHARS` / `LICENSE_MAX_CONCURRENT` | var | 라이선스 키 일일·동시 한도 (확장은 6병렬) |
+
+| 엔드포인트 | 설명 |
+|---|---|
+| `GET /buy` (+`/buy.css`, `/buy.js`) | 충전 페이지 (PayApp 원화 · PayPal USD) |
+| `POST /api/checkout` `{plan, provider?, phone?}` | 주문 생성 → `{orderId, payurl}`. PayApp은 서버에서 `payrequest` 호출 |
+| `GET /api/order?id=` | 주문 상태. 결제 완료 시 라이선스 키(복호화) 반환 |
+| `POST /webhook/payapp` | feedbackurl. `pay_state=4` 완료, `9/64` 취소·환불(크레딧 회수), `70/71` 부분취소, `8/32` 요청취소 |
+| `POST /webhook/paypal` | IPN. `payment_status=Completed` → 크레딧 지급, `Refunded/Reversed` → 회수 |
+| `GET /api/me` | Bearer `ytk_…` → `{credits, tokens, totalSpent}` |
+| `POST /v1/chat/completions` | Bearer `ytk_…`(확장) 또는 Play purchaseToken(앱). 확장은 UA 검사 없이 키로만 인증 |
+
+플랜(크레딧): `k1000`=1,000 / `k3000`=3,200 / `k5000`=5,500 / `k10000`=12,000 / `k30000`=39,000 · `u5`=6,000 / `u10`=13,000 / `u20`=28,000.
+
+보안 메모: 라이선스 키는 `ytk_`+160비트 랜덤, DB에는 SHA-256 해시만 저장. 주문 ID는 144비트 랜덤. 웹훅은 상수시간 비교 + 금액·통화·주문 대조 + 제공자 ref 멱등. PayPal IPN은 원문 역전송 검증 없이는 거부. 페이로드 크기 제한(체크아웃 2KB, 웹훅 32KB), 주문 생성 IP 레이트리밋, 충전 페이지 CSP `default-src 'none'`.

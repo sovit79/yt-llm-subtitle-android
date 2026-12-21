@@ -1,11 +1,37 @@
-// License-gated LLM proxy for the AI 자막 리번역 Android app.
-// The OpenCode API key stays on the server (worker secret OPENCODE_API_KEY);
-// clients authenticate with their Google Play purchase token.
+// LLM proxy for the AI 자막 리번역 Android app and Chrome extension.
+//   - Android: Google Play purchase token (subscription) -> OpenCode Go upstream
+//   - Chrome extension: prepaid license key (ytk_...) with a credit ledger
+//   - KRW top-ups via PayApp (payrequest v2 + feedbackurl), USD via PayPal (Buy Now + IPN)
+// The upstream API key stays on the server (worker secret OPENCODE_API_KEY).
+
+import { Store, storeCall } from "./store.js";
+import { buyCss, buyHtml, buyJs } from "./buy.js";
+import {
+  PLANS, GOODNAME, publicBase, LICENSE_RE, ORDER_RE,
+  sha256Hex, newOrderId, newLicenseKey, ctEq, encryptLicense, decryptLicense,
+  payappCreatePayment, payappVerifyFeedback, paypalPayUrl, paypalEmail,
+  paypalVerifyIpn, parseForm,
+} from "./payments.js";
+
+export { Store };
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+const HTML_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "content-security-policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self' https://www.paypal.com https://www.payapp.kr https://payapp.kr; base-uri 'none'; frame-ancestors 'none'",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+};
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function text(body, status = 200, type = "text/plain; charset=utf-8", extra = {}) {
+  return new Response(body, { status, headers: { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra } });
 }
 
 function cors(resp) {
@@ -16,19 +42,14 @@ function cors(resp) {
   return new Response(resp.body, { status: resp.status, headers: h });
 }
 
-async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function clientIp(req) {
+  return req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for") || "0.0.0.0";
 }
 
-function b64url(bytes) {
-  let bin = "";
-  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function b64urlStr(s) {
-  return b64url(new TextEncoder().encode(s));
+async function readBodyLimited(req, limit) {
+  const raw = await req.text();
+  if (raw.length > limit) return { tooBig: true, raw: "" };
+  return { tooBig: false, raw };
 }
 
 // ---------------------------------------------------------------------------
@@ -56,16 +77,22 @@ export class RateLimiter {
     const limChars = parseInt(this.env.DAILY_CHARS || "1800000", 10);
     const limConc = parseInt(this.env.MAX_CONCURRENT || "5", 10);
     if (url.pathname === "/acquire") {
-      const chars = Math.min(parseInt(url.searchParams.get("chars") || "0", 10) || 0, limChars);
-      if (d.req + 1 > limReq) return json({ ok: false, reason: "daily_requests" });
-      if (d.chars + chars > limChars) return json({ ok: false, reason: "daily_chars" });
-      if (d.active.length >= limConc) return json({ ok: false, reason: "concurrency" });
+      const qReq = parseInt(url.searchParams.get("req") || "", 10);
+      const qChars = parseInt(url.searchParams.get("charsLimit") || "", 10);
+      const qConc = parseInt(url.searchParams.get("conc") || "", 10);
+      const effReq = Math.min(20000, Number.isFinite(qReq) && qReq > 0 ? Math.max(qReq, limReq) : limReq);
+      const effChars = Math.min(20_000_000, Number.isFinite(qChars) && qChars > 0 ? Math.max(qChars, limChars) : limChars);
+      const effConc = Math.min(12, Number.isFinite(qConc) && qConc > 0 ? Math.max(qConc, limConc) : limConc);
+      const chars = Math.min(parseInt(url.searchParams.get("chars") || "0", 10) || 0, effChars);
+      if (d.req + 1 > effReq) return json({ ok: false, reason: "daily_requests" });
+      if (d.chars + chars > effChars) return json({ ok: false, reason: "daily_chars" });
+      if (d.active.length >= effConc) return json({ ok: false, reason: "concurrency" });
       d.req += 1;
       d.chars += chars;
       const lease = crypto.randomUUID();
       d.active.push({ t: now, id: lease });
       await this.state.storage.put("d", d);
-      return json({ ok: true, reqLeft: limReq - d.req, lease });
+      return json({ ok: true, reqLeft: effReq - d.req, lease });
     }
     if (url.pathname === "/release") {
       const lease = url.searchParams.get("lease") || "";
@@ -80,7 +107,7 @@ export class RateLimiter {
 }
 
 // ---------------------------------------------------------------------------
-// Google Play subscription verification
+// Google Play subscription verification (Android app)
 // ---------------------------------------------------------------------------
 let cachedGoogleToken = { token: null, exp: 0 };
 
@@ -113,6 +140,16 @@ async function googleAccessToken(env) {
   if (!res.ok || !data.access_token) throw new Error("google_token_failed");
   cachedGoogleToken = { token: data.access_token, exp: Date.now() + (data.expires_in || 3600) * 1000 };
   return data.access_token;
+}
+
+function b64url(bytes) {
+  let bin = "";
+  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64urlStr(s) {
+  return b64url(new TextEncoder().encode(s));
 }
 
 function evaluateSubscription(sub) {
@@ -189,13 +226,57 @@ function validMessages(messages) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Chat completions
+// ---------------------------------------------------------------------------
 async function handleChat(req, env) {
   const token = bearer(req);
   if (!token) return json({ error: { message: "인증이 필요합니다." } }, 401);
-  const lic = await verifyLicense(token, env);
-  if (!lic.active) {
-    return json({ error: { message: "구독이 활성화되어 있지 않습니다. 앱에서 구독 상태를 확인하세요.", code: "subscription_inactive" } }, 402);
+
+  // Malformed ytk_* keys are license failures, not Play tokens — reject before the UA gate.
+  if (token.startsWith("ytk_") && !LICENSE_RE.test(token)) {
+    return json({ error: { message: "라이선스 키 형식이 올바르지 않습니다.", code: "invalid_license" } }, 401);
   }
+  const isLicense = LICENSE_RE.test(token);
+  let licState = "";
+  let licHash = "";
+
+  if (isLicense) {
+    licHash = await sha256Hex(token);
+    const got = await storeCall(env, "license_get", { hash: licHash }).catch(() => null);
+    const rec = got && got.license;
+    if (!rec || rec.disabled) {
+      return json({ error: { message: "라이선스 키를 찾을 수 없습니다. 충전한 키를 확인하세요.", code: "invalid_license" } }, 401);
+    }
+    if ((rec.credits | 0) < 1) {
+      return json(
+        {
+          error: {
+            message: `크레딧이 부족합니다. 충전하기: ${publicBase(env)}/buy`,
+            code: "insufficient_credits",
+            buyUrl: `${publicBase(env)}/buy`,
+          },
+        },
+        402
+      );
+    }
+    licState = "CREDIT";
+  } else {
+    // Android app path — Play purchase token. Keep the UA gate for this path
+    // only; the browser extension sends a Chrome UA and authenticates with its key.
+    const ua = req.headers.get("user-agent") || "";
+    if (env.REQUIRED_UA && !ua.startsWith(env.REQUIRED_UA)) return json({ error: { message: "forbidden" } }, 403);
+    if (token.startsWith("ytk_")) {
+      // Malformed ytk key (regex failed) -> treat as invalid license, not a Play lookup.
+      return json({ error: { message: "라이선스 키 형식이 올바르지 않습니다.", code: "invalid_license" } }, 401);
+    }
+    const lic = await verifyLicense(token, env);
+    if (!lic.active) {
+      return json({ error: { message: "구독이 활성화되어 있지 않습니다. 앱에서 구독 상태를 확인하세요.", code: "subscription_inactive" } }, 402);
+    }
+    licState = lic.state || "PLAY";
+  }
+
   if (!env.OPENCODE_API_KEY) return json({ error: { message: "서버 설정 오류" } }, 503);
 
   const raw = await req.text();
@@ -213,7 +294,12 @@ async function handleChat(req, env) {
   try {
     const id = env.RATE_LIMITER.idFromName(await sha256Hex(token));
     const stub = env.RATE_LIMITER.get(id);
-    const r = await stub.fetch(`https://do/acquire?chars=${userChars}`);
+    let qs = `chars=${userChars}`;
+    if (isLicense) {
+      // Browser extension sends up to 6 parallel chunks; give prepaid licenses more room.
+      qs += `&conc=${parseInt(env.LICENSE_MAX_CONCURRENT || "8", 10)}&req=${parseInt(env.LICENSE_DAILY_REQUESTS || "3000", 10)}&charsLimit=${parseInt(env.LICENSE_DAILY_CHARS || "6000000", 10)}`;
+    }
+    const r = await stub.fetch(`https://do/acquire?${qs}`);
     const q = await r.json();
     if (!q.ok) {
       const msg = q.reason === "concurrency"
@@ -257,19 +343,331 @@ async function handleChat(req, env) {
     return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
   }
   await releaseLease();
-  const text = await upstream.text();
-  try {
-    const u = JSON.parse(text).usage || {};
-    console.log(JSON.stringify({ evt: "chat", lic: lic.state, model, status: upstream.status, in: u.prompt_tokens || 0, out: u.completion_tokens || 0, token: (await sha256Hex(token)).slice(0, 8) }));
-  } catch (_) {}
+  const upstreamText = await upstream.text();
   if (!upstream.ok) {
     // Never leak provider error bodies / details to clients.
+    try { console.log(JSON.stringify({ evt: "chat_fail", lic: licState, status: upstream.status, h: licHash.slice(0, 8) })); } catch (_) {}
     const code = upstream.status === 429 ? 429 : (upstream.status === 402 ? 402 : 502);
     return json({ error: { message: code === 429 ? "번역 서버가 붐빕니다. 잠시 후 다시 시도됩니다." : "번역 서버 오류" } }, code);
   }
-  return new Response(text, { status: 200, headers: JSON_HEADERS });
+
+  let usageTokens = 0;
+  let creditsLeft = null;
+  try {
+    const u = JSON.parse(upstreamText).usage || {};
+    usageTokens = Number(u.total_tokens) || ((Number(u.prompt_tokens) || 0) + (Number(u.completion_tokens) || 0));
+  } catch (_) {}
+
+  if (isLicense) {
+    if (!usageTokens) usageTokens = Math.ceil((userChars + upstreamText.length) / 3);
+    const rate = Number(env.CREDITS_PER_1K_TOKENS) > 0 ? Number(env.CREDITS_PER_1K_TOKENS) : 5;
+    const charge = Math.max(1, Math.min(2000, Math.ceil((usageTokens / 1000) * rate)));
+    try {
+      const ch = await storeCall(env, "license_charge", { hash: licHash, credits: charge, tokens: usageTokens });
+      if (ch && ch.ok) creditsLeft = ch.credits;
+      console.log(JSON.stringify({ evt: "chat", lic: licState, model, status: 200, tokens: usageTokens, charge, left: creditsLeft, h: licHash.slice(0, 8) }));
+    } catch (_) {
+      console.error("charge_failed", licHash.slice(0, 8));
+    }
+  } else {
+    try { console.log(JSON.stringify({ evt: "chat", lic: licState, model, status: 200, tokens: usageTokens })); } catch (_) {}
+  }
+
+  const headers = { ...JSON_HEADERS };
+  if (creditsLeft != null) headers["x-ytllm-credits"] = String(creditsLeft);
+  return new Response(upstreamText, { status: 200, headers });
 }
 
+// ---------------------------------------------------------------------------
+// Checkout / orders / license self-service
+// ---------------------------------------------------------------------------
+async function handleCheckout(req, env) {
+  const ip = clientIp(req);
+  try {
+    const rl = await storeCall(env, "rl_hit", { key: "co:" + ip, limit: 20, windowSec: 600 });
+    if (!rl.ok) return json({ error: { message: "요청이 너무 많습니다. 잠시 후 다시 시도하세요." } }, 429);
+  } catch (_) {}
+  const { tooBig, raw } = await readBodyLimited(req, 2048);
+  if (tooBig) return json({ error: { message: "잘못된 요청" } }, 413);
+  let body;
+  try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: "잘못된 요청" } }, 400); }
+
+  const plan = PLANS[String(body.plan || "")];
+  if (!plan) return json({ error: { message: "알 수 없는 상품입니다." } }, 400);
+  const provider = String(body.provider || plan.provider);
+  if (provider !== plan.provider) return json({ error: { message: "상품과 결제 수단이 맞지 않습니다." } }, 400);
+
+  let phoneDigits = "";
+  if (provider === "payapp") {
+    phoneDigits = String(body.phone || "").replace(/\D/g, "");
+    if (!/^01[0-9]{8,9}$/.test(phoneDigits)) {
+      return json({ error: { message: "휴대폰 번호를 01012345678 형식으로 입력하세요." } }, 400);
+    }
+  }
+
+  const id = newOrderId();
+  const licenseKey = newLicenseKey();
+  const licenseHash = await sha256Hex(licenseKey);
+  let licenseEnc;
+  try {
+    licenseEnc = await encryptLicense(env, licenseKey);
+  } catch (_) {
+    return json({ error: { message: "서버 설정 오류" } }, 503);
+  }
+  const order = {
+    id,
+    plan: plan.id,
+    provider,
+    currency: plan.currency,
+    amount: plan.amount,
+    credits: plan.credits,
+    status: "pending",
+    createdAt: Date.now(),
+    licenseHash,
+    licenseEnc,
+  };
+  if (provider === "payapp") order.phoneTail = phoneDigits.slice(-4);
+  const created = await storeCall(env, "order_create", { order });
+  if (!created || !created.ok) return json({ error: { message: "주문을 만들지 못했습니다." } }, 500);
+
+  if (provider === "payapp") {
+    const pay = await payappCreatePayment(env, order, phoneDigits);
+    if (!pay.ok) {
+      return json({ error: { message: "PayApp 결제 요청을 만들지 못했습니다. 잠시 후 다시 시도하세요." } }, 502);
+    }
+    if (pay.mulNo) await storeCall(env, "order_update", { id, patch: { payappMulNo: pay.mulNo } }).catch(() => {});
+    return json({ orderId: id, payurl: pay.payurl });
+  }
+  return json({ orderId: id, payurl: paypalPayUrl(env, order) });
+}
+
+async function handleOrderQuery(req, env) {
+  const url = new URL(req.url);
+  const id = url.searchParams.get("id") || "";
+  if (!ORDER_RE.test(id)) return json({ error: { message: "주문번호가 올바르지 않습니다." } }, 400);
+  try {
+    const rl = await storeCall(env, "rl_hit", { key: "ord:" + clientIp(req), limit: 240, windowSec: 600 });
+    if (!rl.ok) return json({ error: { message: "요청이 너무 많습니다." } }, 429);
+  } catch (_) {}
+  const got = await storeCall(env, "order_get", { id });
+  const o = got && got.order;
+  if (!o) return json({ error: { message: "주문을 찾을 수 없습니다." } }, 404);
+  const plan = PLANS[o.plan] || {};
+  const out = {
+    status: o.status,
+    plan: o.plan,
+    credits: o.credits,
+    amount: o.amount,
+    currency: o.currency,
+    label: plan.label || "",
+    createdAt: o.createdAt,
+    paidAt: o.paidAt || null,
+  };
+  if ((o.status === "paid" || o.status === "refunded") && o.licenseEnc) {
+    const key = await decryptLicense(env, o.licenseEnc);
+    if (key) out.key = key;
+  }
+  return json(out);
+}
+
+async function handleMe(req, env) {
+  const token = bearer(req);
+  if (!LICENSE_RE.test(token)) {
+    return json({ error: { message: "라이선스 키가 필요합니다." } }, 401);
+  }
+  const hash = await sha256Hex(token);
+  const got = await storeCall(env, "license_get", { hash });
+  const lic = got && got.license;
+  if (!lic || lic.disabled) return json({ error: { message: "라이선스 키를 찾을 수 없습니다." } }, 404);
+  return json({
+    credits: lic.credits || 0,
+    tokens: lic.tokens || 0,
+    totalSpent: lic.totalSpent || 0,
+    createdAt: lic.createdAt || null,
+    lastUsedAt: lic.lastUsedAt || null,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// PayApp feedbackurl webhook
+// ---------------------------------------------------------------------------
+async function handlePayappWebhook(req, env) {
+  if (req.method !== "POST") return text("METHOD_NOT_ALLOWED", 405);
+  const { tooBig, raw } = await readBodyLimited(req, 32768);
+  if (tooBig) return text("BAD_REQUEST", 413);
+  const params = parseForm(raw);
+  const payState = String(params.pay_state || "");
+  if (payState === "1") return text("SUCCESS", 200);
+
+  const verified = await payappVerifyFeedback(env, params);
+  if (!verified.ok) {
+    console.warn("payapp_verify_failed", verified.error || "");
+    return text("FORBIDDEN", 403);
+  }
+  const orderId = String(params.var1 || "");
+  if (!ORDER_RE.test(orderId)) return text("BAD_REQUEST", 400);
+
+  try {
+    const got = await storeCall(env, "order_get", { id: orderId });
+    const order = got && got.order;
+    if (!order) {
+      console.warn("payapp_order_missing", orderId.slice(0, 8));
+      return text("SUCCESS", 200);
+    }
+    if (order.provider !== "payapp") return text("SUCCESS", 200);
+
+    const price = Number(params.price || params.goodprice || 0);
+    const mulNo = String(params.mul_no || "").slice(0, 60);
+
+    if (payState === "4") {
+      if (!Number.isFinite(price) || Math.abs(price - Number(order.amount)) > 0.5) {
+        console.warn("payapp_amount_mismatch", orderId.slice(0, 8), price);
+        return text("SUCCESS", 200);
+      }
+      const r = await storeCall(env, "order_pay", { id: orderId, paidAmount: price, providerRef: mulNo || undefined });
+      if (!r || !r.ok) console.warn("payapp_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
+      else console.log(JSON.stringify({ evt: "payapp_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+      return text("SUCCESS", 200);
+    }
+    if (payState === "9" || payState === "64") {
+      await storeCall(env, "order_refund", { id: orderId, reason: "payapp_cancel_" + payState });
+      console.log(JSON.stringify({ evt: "payapp_refund", order: orderId.slice(0, 8), state: payState }));
+      return text("SUCCESS", 200);
+    }
+    if (payState === "70" || payState === "71") {
+      const cancelPrice = Number(params.cancelprice || params.price || 0);
+      let deduct = order.credits;
+      if (Number.isFinite(cancelPrice) && cancelPrice > 0 && cancelPrice < order.amount) {
+        deduct = Math.round(order.credits * (cancelPrice / order.amount));
+      }
+      await storeCall(env, "order_refund", { id: orderId, reason: "payapp_partial_" + payState, deduct });
+      return text("SUCCESS", 200);
+    }
+    if (payState === "8" || payState === "32") {
+      await storeCall(env, "order_refund", { id: orderId, reason: "payapp_cancelled_" + payState, deduct: 0 });
+      return text("SUCCESS", 200);
+    }
+    return text("SUCCESS", 200);
+  } catch (e) {
+    console.error("payapp_handler_error", String((e && e.message) || e));
+    return text("FAIL", 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PayPal IPN webhook
+// ---------------------------------------------------------------------------
+async function handlePaypalWebhook(req, env) {
+  if (req.method !== "POST") return text("METHOD_NOT_ALLOWED", 405);
+  const { tooBig, raw } = await readBodyLimited(req, 32768);
+  if (tooBig) return text("BAD_REQUEST", 413);
+  const ok = await paypalVerifyIpn(env, raw);
+  if (!ok) {
+    console.warn("paypal_ipn_invalid");
+    return text("INVALID", 400);
+  }
+  const p = parseForm(raw);
+  const receiver = String(p.receiver_email || p.business || "").trim().toLowerCase();
+  if (!receiver || receiver !== paypalEmail(env)) {
+    console.warn("paypal_receiver_mismatch");
+    return text("", 200);
+  }
+  const status = String(p.payment_status || "");
+  const orderId = String(p.custom || "");
+  const txnId = String(p.txn_id || "").slice(0, 64);
+  try {
+    if (!ORDER_RE.test(orderId)) return text("", 200);
+    const got = await storeCall(env, "order_get", { id: orderId });
+    const order = got && got.order;
+    if (!order || order.provider !== "paypal") return text("", 200);
+    const gross = Number(p.mc_gross || 0);
+    const currency = String(p.mc_currency || "").toUpperCase();
+
+    if (status === "Completed") {
+      if (currency !== "USD" || !Number.isFinite(gross) || Math.abs(gross - Number(order.amount)) > 0.005) {
+        console.warn("paypal_amount_mismatch", orderId.slice(0, 8), currency, gross);
+        return text("", 200);
+      }
+      const r = await storeCall(env, "order_pay", { id: orderId, paidAmount: gross, providerRef: txnId || undefined });
+      if (!r || !r.ok) console.warn("paypal_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
+      else console.log(JSON.stringify({ evt: "paypal_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+      return text("", 200);
+    }
+    if (status === "Refunded" || status === "Reversed") {
+      await storeCall(env, "order_refund", { id: orderId, reason: "paypal_" + status.toLowerCase() });
+      console.log(JSON.stringify({ evt: "paypal_refund", order: orderId.slice(0, 8), status }));
+      return text("", 200);
+    }
+    return text("", 200);
+  } catch (e) {
+    console.error("paypal_handler_error", String((e && e.message) || e));
+    return text("ERROR", 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin (manual credit grants for support / cash / promo)
+// ---------------------------------------------------------------------------
+async function handleAdmin(req, env, action) {
+  if (!env.ADMIN_TOKEN) return json({ error: { message: "admin_not_configured" } }, 503);
+  const token = bearer(req);
+  if (!ctEq(token, env.ADMIN_TOKEN)) return json({ error: { message: "forbidden" } }, 403);
+  try {
+    const rl = await storeCall(env, "rl_hit", { key: "adm:" + clientIp(req), limit: 60, windowSec: 600 });
+    if (!rl.ok) return json({ error: { message: "too_many_requests" } }, 429);
+  } catch (_) {}
+  const { tooBig, raw } = await readBodyLimited(req, 4096);
+  if (tooBig) return json({ error: { message: "bad_request" } }, 413);
+  let body;
+  try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: "bad_request" } }, 400); }
+
+  if (action === "grant") {
+    const credits = Math.floor(Number(body.credits));
+    if (!Number.isFinite(credits) || credits < 1 || credits > 5_000_000) return json({ error: { message: "credits 1..5000000" } }, 400);
+    const note = String(body.note || "").slice(0, 80);
+    let key = String(body.key || "").trim();
+    let created = false;
+    if (key) {
+      if (!LICENSE_RE.test(key)) return json({ error: { message: "bad_key" } }, 400);
+    } else {
+      key = newLicenseKey();
+      created = true;
+    }
+    const hash = await sha256Hex(key);
+    const r = await storeCall(env, "license_grant", { hash, credits, note, source: "admin" });
+    if (!r || !r.ok) return json({ error: { message: "grant_failed" } }, 500);
+    return json({ ok: true, created, key: created ? key : undefined, hashPrefix: hash.slice(0, 10), credits: r.license.credits });
+  }
+  if (action === "revoke") {
+    const key = String(body.key || "").trim();
+    if (!LICENSE_RE.test(key)) return json({ error: { message: "bad_key" } }, 400);
+    const hash = await sha256Hex(key);
+    const r = await storeCall(env, "license_disable", { hash, disabled: true });
+    if (!r || !r.ok) return json({ error: { message: "not_found" } }, 404);
+    return json({ ok: true, hashPrefix: hash.slice(0, 10) });
+  }
+  if (action === "license") {
+    const key = String(body.key || "").trim();
+    if (!LICENSE_RE.test(key)) return json({ error: { message: "bad_key" } }, 400);
+    const hash = await sha256Hex(key);
+    const r = await storeCall(env, "license_get", { hash });
+    return json({ ok: true, license: r.license });
+  }
+  if (action === "order") {
+    const id = String(body.id || "").trim();
+    if (!ORDER_RE.test(id)) return json({ error: { message: "bad_id" } }, 400);
+    const r = await storeCall(env, "order_get", { id });
+    if (!r || !r.order) return json({ error: { message: "not_found" } }, 404);
+    const o = { ...r.order };
+    delete o.licenseEnc;
+    return json({ ok: true, order: o });
+  }
+  return json({ error: { message: "unknown_action" } }, 404);
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -281,8 +679,48 @@ export default {
           opencodeKeyConfigured: !!env.OPENCODE_API_KEY,
           playConfigured: !!env.GOOGLE_SERVICE_ACCOUNT_JSON,
           devTokenEnabled: env.ENABLE_DEV_TOKEN === "1",
+          creditsConfigured: !!env.STORE && !!env.LICENSE_ENC_KEY,
+          payappConfigured: !!(env.PAYAPP_USERID && env.PAYAPP_LINKKEY && env.PAYAPP_LINKVAL),
+          paypalConfigured: !!env.PAYPAL_EMAIL,
+          creditRatePer1kTokens: Number(env.CREDITS_PER_1K_TOKENS) || 5,
         }));
       }
+
+      // ---- Chrome extension credit store front-end -----------------------
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/buy" || url.pathname === "/buy/")) {
+        return new Response(buyHtml(env), { status: 200, headers: HTML_HEADERS });
+      }
+      if (req.method === "GET" && url.pathname === "/buy.css") {
+        return text(buyCss(), 200, "text/css; charset=utf-8");
+      }
+      if (req.method === "GET" && url.pathname === "/buy.js") {
+        return text(buyJs(), 200, "application/javascript; charset=utf-8");
+      }
+      if (req.method === "POST" && url.pathname === "/api/checkout") {
+        return cors(await handleCheckout(req, env));
+      }
+      if (req.method === "GET" && url.pathname === "/api/order") {
+        return cors(await handleOrderQuery(req, env));
+      }
+      if (req.method === "GET" && url.pathname === "/api/me") {
+        return cors(await handleMe(req, env));
+      }
+
+      // ---- webhooks (no CORS, text responses) ---------------------------
+      if (req.method === "POST" && (url.pathname === "/webhook/payapp" || url.pathname === "/api/payapp/feedback")) {
+        return await handlePayappWebhook(req, env);
+      }
+      if (req.method === "POST" && (url.pathname === "/webhook/paypal" || url.pathname === "/api/paypal/ipn")) {
+        return await handlePaypalWebhook(req, env);
+      }
+
+      // ---- admin ---------------------------------------------------------
+      if (req.method === "POST" && url.pathname.startsWith("/api/admin/")) {
+        const action = url.pathname.slice("/api/admin/".length);
+        return cors(await handleAdmin(req, env, action));
+      }
+
+      // ---- Android app (Play subscription) ------------------------------
       if (req.method === "POST" && url.pathname === "/api/license/activate") {
         // Only the official app may probe licenses (keeps scanners from using this as an oracle).
         const ua = req.headers.get("user-agent") || "";
@@ -293,13 +731,11 @@ export default {
         return cors(json(lic, lic.active ? 200 : 402));
       }
       if (req.method === "POST" && (url.pathname === "/v1/chat/completions" || url.pathname === "/chat/completions")) {
-        const ua = req.headers.get("user-agent") || "";
-        if (env.REQUIRED_UA && !ua.startsWith(env.REQUIRED_UA)) return cors(json({ error: { message: "forbidden" } }, 403));
         return cors(await handleChat(req, env));
       }
       return cors(json({ error: "not_found" }, 404));
     } catch (e) {
-      console.error("proxy_error", String(e && e.message || e));
+      console.error("proxy_error", String((e && e.message) || e));
       return cors(json({ error: { message: "서버 오류" } }, 500));
     }
   },

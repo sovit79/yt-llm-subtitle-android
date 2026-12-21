@@ -1,0 +1,246 @@
+// Durable Object "Store" — license keys (hashed), credit ledger, orders,
+// webhook idempotency and small rate-limit counters. One instance ("main").
+// All mutations are serialized by the Durable Object, so credit spends and
+// order->license grants cannot race.
+
+const H = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+const j = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: H });
+const now = () => Date.now();
+
+async function get(store, key) {
+  const v = await store.state.storage.get(key);
+  return v === undefined ? null : v;
+}
+async function put(store, key, val) {
+  await store.state.storage.put(key, val);
+  return val;
+}
+
+const OPS = {
+  async ping() {
+    return { ok: true, ts: now() };
+  },
+
+  // ---- licenses ---------------------------------------------------------
+  async license_get(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    return { ok: true, license: await get(store, "lic:" + p.hash) };
+  },
+
+  async license_grant(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    const credits = Math.floor(Number(p.credits));
+    if (!Number.isFinite(credits) || credits < 0 || credits > 50_000_000) return { ok: false, error: "bad_credits" };
+    const key = "lic:" + p.hash;
+    let rec = await get(store, key);
+    let created = false;
+    if (!rec) {
+      rec = {
+        hash: p.hash,
+        id: p.hash.slice(0, 10),
+        credits: 0,
+        totalGranted: 0,
+        totalSpent: 0,
+        tokens: 0,
+        createdAt: now(),
+        lastUsedAt: 0,
+        disabled: false,
+        note: String(p.note || "").slice(0, 80),
+        source: String(p.source || "").slice(0, 40),
+      };
+      created = true;
+    }
+    rec.credits = Math.max(0, (rec.credits || 0) + credits);
+    rec.totalGranted = (rec.totalGranted || 0) + credits;
+    rec.lastGrantAt = now();
+    if (p.note) rec.lastNote = String(p.note).slice(0, 80);
+    await put(store, key, rec);
+    return { ok: true, created, license: rec };
+  },
+
+  // Deduct credits atomically. Only refuses when the license is missing or
+  // disabled; going to 0 (never below) is allowed because the charge is the
+  // price of an upstream call that already happened.
+  async license_charge(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    const charge = Math.max(0, Math.floor(Number(p.credits) || 0));
+    const tokens = Math.max(0, Math.floor(Number(p.tokens) || 0));
+    const key = "lic:" + p.hash;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    if (rec.disabled) return { ok: false, error: "disabled" };
+    rec.credits = Math.max(0, (rec.credits || 0) - charge);
+    rec.totalSpent = (rec.totalSpent || 0) + charge;
+    rec.tokens = (rec.tokens || 0) + tokens;
+    rec.lastUsedAt = now();
+    await put(store, key, rec);
+    return { ok: true, credits: rec.credits, charged: charge };
+  },
+
+  async license_disable(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    const key = "lic:" + p.hash;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    rec.disabled = !!p.disabled;
+    await put(store, key, rec);
+    return { ok: true, license: rec };
+  },
+
+  // ---- orders -----------------------------------------------------------
+  async order_create(store, p) {
+    const o = p.order;
+    if (!o || typeof o.id !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(o.id)) return { ok: false, error: "bad_order" };
+    const key = "ord:" + o.id;
+    const existing = await get(store, key);
+    if (existing) { existing.duplicate = true; return { ok: true, order: existing }; }
+    await put(store, key, o);
+    return { ok: true, order: o };
+  },
+
+  async order_get(store, p) {
+    if (typeof p.id !== "string") return { ok: false, error: "bad_id" };
+    return { ok: true, order: await get(store, "ord:" + p.id) };
+  },
+
+  async order_update(store, p) {
+    if (typeof p.id !== "string") return { ok: false, error: "bad_id" };
+    const key = "ord:" + p.id;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    const patch = p.patch && typeof p.patch === "object" ? p.patch : {};
+    for (const k of ["payappMulNo", "providerRef", "phoneTail"]) {
+      if (patch[k] != null) rec[k] = String(patch[k]).slice(0, 80);
+    }
+    rec.updatedAt = now();
+    await put(store, key, rec);
+    return { ok: true, order: rec };
+  },
+
+  // Mark order paid + grant credits. Idempotent: a second call with the same
+  // order returns already:true without granting again.
+  async order_pay(store, p) {
+    if (typeof p.id !== "string") return { ok: false, error: "bad_id" };
+    const key = "ord:" + p.id;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, reason: "not_found" };
+    if (rec.status === "paid") return { ok: true, already: true, order: rec };
+    if (rec.status !== "pending") return { ok: false, reason: "bad_status", order: rec };
+    const paid = Number(p.paidAmount);
+    if (!Number.isFinite(paid) || Math.abs(paid - Number(rec.amount)) > 0.005) {
+      return { ok: false, reason: "amount_mismatch", order: rec };
+    }
+    // idempotency on provider reference (mul_no / txn_id)
+    if (p.providerRef) {
+      const txKey = "tx:" + rec.provider + ":" + p.providerRef;
+      const prev = await get(store, txKey);
+      if (prev && prev !== rec.id) return { ok: false, reason: "tx_used" };
+      await put(store, txKey, rec.id);
+    }
+    const licKey = "lic:" + rec.licenseHash;
+    let lic = await get(store, licKey);
+    let created = false;
+    if (!lic) {
+      lic = {
+        hash: rec.licenseHash,
+        id: rec.licenseHash.slice(0, 10),
+        credits: 0,
+        totalGranted: 0,
+        totalSpent: 0,
+        tokens: 0,
+        createdAt: now(),
+        lastUsedAt: 0,
+        disabled: false,
+        note: rec.plan,
+        source: rec.provider,
+      };
+      created = true;
+    }
+    lic.credits = Math.max(0, (lic.credits || 0) + rec.credits);
+    lic.totalGranted = (lic.totalGranted || 0) + rec.credits;
+    lic.lastGrantAt = now();
+    await put(store, licKey, lic);
+    rec.status = "paid";
+    rec.paidAt = now();
+    rec.providerRef = String(p.providerRef || "").slice(0, 80);
+    rec.paidAmount = paid;
+    await put(store, key, rec);
+    return { ok: true, already: false, created, order: rec, credits: lic.credits };
+  },
+
+  // Refund / chargeback: claw back the order's credits (never below zero).
+  async order_refund(store, p) {
+    if (typeof p.id !== "string") return { ok: false, error: "bad_id" };
+    const key = "ord:" + p.id;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, reason: "not_found" };
+    if (rec.status === "refunded") return { ok: true, already: true, order: rec };
+    if (rec.status !== "paid") {
+      rec.status = "canceled";
+      rec.canceledAt = now();
+      await put(store, key, rec);
+      return { ok: true, canceled: true, order: rec };
+    }
+    const want = Math.max(0, Math.floor(Number(p.deduct == null ? rec.credits : p.deduct)));
+    const licKey = "lic:" + rec.licenseHash;
+    const lic = await get(store, licKey);
+    const claw = lic ? Math.min(want, rec.credits, lic.credits || 0) : 0;
+    if (lic) {
+      lic.credits = Math.max(0, (lic.credits || 0) - claw);
+      lic.totalRefunded = (lic.totalRefunded || 0) + claw;
+      await put(store, licKey, lic);
+    }
+    rec.status = "refunded";
+    rec.refundedAt = now();
+    rec.refundReason = String(p.reason || "").slice(0, 80);
+    rec.clawedBack = claw;
+    await put(store, key, rec);
+    return { ok: true, order: rec, clawedBack: claw, credits: lic ? lic.credits : 0 };
+  },
+
+  // ---- rate limiting ----------------------------------------------------
+  async rl_hit(store, p) {
+    const key = "rl:" + String(p.key || "").slice(0, 160);
+    const windowSec = Math.max(1, Math.min(86400, Number(p.windowSec) || 60));
+    const limit = Math.max(1, Math.min(1_000_000, Number(p.limit) || 10));
+    const t = now();
+    let rec = await get(store, key);
+    if (!rec || rec.exp < t) rec = { c: 0, exp: t + windowSec * 1000 };
+    rec.c += 1;
+    await put(store, key, rec);
+    return { ok: rec.c <= limit, count: rec.c, limit };
+  },
+};
+
+export class Store {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(req) {
+    const op = new URL(req.url).pathname.replace(/^\/+/, "");
+    let payload = {};
+    try { payload = await req.json(); } catch (_) {}
+    const fn = OPS[op];
+    if (!fn) return j({ ok: false, error: "unknown_op" }, 404);
+    try {
+      return j(await fn(this, payload || {}));
+    } catch (e) {
+      console.error("store_error", op, String((e && e.message) || e));
+      return j({ ok: false, error: "store_error" }, 500);
+    }
+  }
+}
+
+export async function storeCall(env, op, payload = {}) {
+  if (!env || !env.STORE) throw new Error("store_binding_missing");
+  const id = env.STORE.idFromName("main");
+  const stub = env.STORE.get(id);
+  const res = await stub.fetch("https://store/" + op, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload || {}),
+  });
+  return await res.json();
+}

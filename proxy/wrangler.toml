@@ -15,14 +15,31 @@ ENABLE_DEV_TOKEN = "1"
 DAILY_REQUESTS = "800"
 DAILY_CHARS = "1800000"
 MAX_CONCURRENT = "5"
+# ---- Chrome extension prepaid credits ----
+PUBLIC_BASE = "https://yt-llm-subtitle-proxy.sovit79.workers.dev"
+PAYAPP_USERID = "yonglong"
+PAYPAL_EMAIL = "hsstaple79@gmail.com"
+# 1,000 upstream tokens (input+output) = N credits. 1 credit ~ 1 KRW.
+CREDITS_PER_1K_TOKENS = "5"
+LICENSE_DAILY_REQUESTS = "3000"
+LICENSE_DAILY_CHARS = "6000000"
+LICENSE_MAX_CONCURRENT = "8"
 
 [[durable_objects.bindings]]
 name = "RATE_LIMITER"
 class_name = "RateLimiter"
 
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "Store"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RateLimiter"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Store"]
 
 [observability]
 enabled = true
