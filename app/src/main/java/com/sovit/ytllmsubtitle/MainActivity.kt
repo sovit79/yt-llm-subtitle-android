@@ -237,6 +237,8 @@ fun MainScreen() {
     }
     // observe billing tick
     val bTick = billingTick
+    I18nData.init(ctx)
+    I18n.deviceLang = I18n.normalizeLang(java.util.Locale.getDefault().toLanguageTag())
     I18n.lang = I18n.resolve(settings.appLang)
 
     fun save(s: SubSettings) { settings = s; SettingsStore.save(ctx, s) }
@@ -503,8 +505,13 @@ private fun HomeTab(
 
         Spacer(Modifier.height(22.dp))
 
+        // Chrome extension promo + share
+        ChromeShareCard(ctx)
+
+        Spacer(Modifier.height(22.dp))
+
         // Setup checklist
-        SectionTitle(I18n.t("시작 전 준비물"), "${credits}/3 완료")
+        SectionTitle(I18n.t("시작 전 준비물"), I18n.t("${credits}/3 완료").replace("{credits}", "$credits"))
         Spacer(Modifier.height(8.dp))
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = CardBg), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
@@ -650,7 +657,7 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
 
         SettingCard(I18n.t("앱 언어")) {
             DropdownField(I18n.t("앱 언어"), settings.appLang,
-                listOf("system" to I18n.systemLabel(), "ko" to "한국어", "en" to "English")
+                listOf("system" to I18n.systemLabel()) + I18n.LANG_OPTIONS
             ) { save(settings.copy(appLang = it)) }
             Spacer(Modifier.height(6.dp))
         }
@@ -694,7 +701,7 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             Text(I18n.t("글자 색"), fontSize = 14.sp, color = Ink)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("FFFFFF" to "흰색", "FFE45C" to "노랑", "7CFF8A" to "초록", "6FE3FF" to "하늘", "FF8AC8" to "분홍").forEach { (hex, name) ->
+                listOf("FFFFFF" to I18n.t("흰색"), "FFE45C" to I18n.t("노랑"), "7CFF8A" to I18n.t("초록"), "6FE3FF" to I18n.t("하늘"), "FF8AC8" to I18n.t("분홍")).forEach { (hex, name) ->
                     val sel = settings.textColor.equals(hex, true)
                     val swatch = Color(android.graphics.Color.parseColor("#$hex"))
                     OutlinedButton(
@@ -883,6 +890,54 @@ private fun DropdownField(label: String, value: String, options: List<Pair<Strin
             options.forEach { (code, name) ->
                 DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onPick(code) })
             }
+        }
+    }
+}
+
+
+/** Chrome extension promo + share button. Strings follow the app language (ShareI18n). */
+@Composable
+private fun ChromeShareCard(ctx: Context) {
+    val lang = I18n.lang
+    fun tx(key: String): String = ShareI18n.tr(lang, key)
+    val shareTitle = tx("이 앱을 친구에게 공유")
+    val shareText = tx("유튜브 자막을 내 LLM으로 번역하는 앱 (Android) · 같은 기능의 Chrome 확장도 있어요") + "\n" +
+        ShareI18n.PLAY_STORE_URL + "\n" + ShareI18n.CHROME_STORE_URL
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = CardBg),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Text(tx("PC에서도 쓰기"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+            Spacer(Modifier.height(6.dp))
+            Text(tx("Chrome 확장 프로그램도 있어요 — 같은 계정 없이 브라우저에서 유튜브 자막을 번역합니다."), fontSize = 12.5.sp, color = Muted)
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    try {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ShareI18n.CHROME_STORE_URL)))
+                    } catch (_: Throwable) {}
+                },
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color(0xFF1A1A1A)),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+            ) { Text(tx("Chrome 웹 스토어에서 설치 →"), fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, shareTitle)
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        ctx.startActivity(Intent.createChooser(send, shareTitle))
+                    } catch (_: Throwable) {}
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text(tx("공유하기"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }

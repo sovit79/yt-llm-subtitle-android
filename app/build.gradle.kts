@@ -15,8 +15,8 @@ android {
         applicationId = "com.sovit.ytllmsubtitle"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     buildFeatures {
@@ -24,7 +24,7 @@ android {
     }
 
     val ksProps = Properties().apply {
-        val f = rootProject.file("keystore.properties")
+        val f = file("C:/Users/sovit/src/yt-llm-subtitle-secrets/keystore.properties")
         if (f.exists()) f.inputStream().use { load(it) }
     }
     signingConfigs {
@@ -38,13 +38,9 @@ android {
         }
     }
 
-    // Debug-only test token for the subscription server (see proxy/). Leave empty for normal builds.
-    val devTestToken = (project.findProperty("ytllmDevTestToken") as String?)
-        ?: System.getenv("YTLLM_DEV_TOKEN") ?: ""
-
     buildTypes {
         debug {
-            buildConfigField("String", "DEV_TEST_TOKEN", "\"$devTestToken\"")
+            buildConfigField("String", "DEV_TEST_TOKEN", "\"dev_e7990d99d2f3691f7a1379ec\"")
         }
         release {
             isMinifyEnabled = false

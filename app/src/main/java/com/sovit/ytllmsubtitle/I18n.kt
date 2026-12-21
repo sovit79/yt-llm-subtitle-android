@@ -8,22 +8,48 @@ import java.util.Locale
  */
 object I18n {
     private val langState = androidx.compose.runtime.mutableStateOf("ko")
+    private val deviceLangState = androidx.compose.runtime.mutableStateOf("en")
 
     var lang: String
         get() = langState.value
         set(value) { if (langState.value != value) langState.value = value }
 
-    fun t(s: String): String = if (lang == "ko") s else EN[s] ?: s
+    /** The device locale's language code (e.g. "ko", "ja", "zh-Hans"). */
+    var deviceLang: String
+        get() = deviceLangState.value
+        set(value) { if (deviceLangState.value != value) deviceLangState.value = value }
 
-    fun resolve(appLang: String, locale: Locale = Locale.getDefault()): String = when (appLang) {
-        "ko" -> "ko"
-        "en" -> "en"
-        else -> if (locale.language == "ko") "ko" else "en"
+    fun t(s: String): String {
+        val l = lang
+        if (l == "ko") return s
+        return I18nData.get(l, s) ?: EN[s] ?: s
     }
 
-    fun systemLabel(): String = if (lang == "ko") "기기 언어 (시스템)" else "System language (device)"
-    fun autoTargetLabel(): String = if (lang == "ko") "기기 언어로 (자동)" else "Same as device language"
-    fun autoSourceLabel(): String = if (lang == "ko") "자동 감지" else "Auto detect"
+    /** Normalize a locale language tag to one of LANG_OPTIONS codes (ko, en, ja, zh-Hans, ...). */
+    fun normalizeLang(tag: String): String {
+        val raw = tag.replace('_', '-')
+        val low = raw.lowercase()
+        if (low == "ko" || low.startsWith("ko-")) return "ko"
+        if (LANG_OPTIONS.any { it.first == raw }) return raw
+        val base = low.substringBefore('-')
+        if (base == "zh") return if (raw.contains("tw", true) || raw.contains("hk", true) || raw.contains("hant", true)) "zh-Hant" else "zh-Hans"
+        if (base == "he" || base == "iw") return "he"
+        if (base == "tl" || base == "fil") return "fil"
+        if (base == "nb" || base == "nn") return "no"
+        return LANG_OPTIONS.firstOrNull { it.first.lowercase() == low }?.first
+            ?: LANG_OPTIONS.firstOrNull { it.first.lowercase().substringBefore('-') == base }?.first
+            ?: "en"
+    }
+
+    /** Resolve the app language: explicit appLang wins, otherwise the device language. */
+    fun resolve(appLang: String, locale: Locale = Locale.getDefault()): String = when (appLang) {
+        "system", "" -> normalizeLang(locale.toLanguageTag())
+        else -> normalizeLang(appLang)
+    }
+
+    fun systemLabel(): String = t("기기 언어 (시스템)")
+    fun autoTargetLabel(): String = t("기기 언어로 (자동)")
+    fun autoSourceLabel(): String = t("자동 감지")
 
     /** code -> native display name */
     val LANG_OPTIONS: List<Pair<String, String>> = listOf(
