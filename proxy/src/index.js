@@ -6,6 +6,7 @@
 
 import { Store, storeCall } from "./store.js";
 import { buyCss, buyHtml, buyJs } from "./buy.js";
+import { detectLocale, normalizeLocale, buyStrings, format } from "./i18n.js";
 import {
   PLANS, GOODNAME, publicBase, LICENSE_RE, ORDER_RE,
   sha256Hex, newOrderId, newLicenseKey, ctEq, encryptLicense, decryptLicense,
@@ -383,25 +384,29 @@ async function handleChat(req, env) {
 // ---------------------------------------------------------------------------
 async function handleCheckout(req, env) {
   const ip = clientIp(req);
+  const url0 = new URL(req.url);
+  let lang = detectLocale(req, url0);
+  const T = () => buyStrings(lang);
   try {
     const rl = await storeCall(env, "rl_hit", { key: "co:" + ip, limit: 20, windowSec: 600 });
-    if (!rl.ok) return json({ error: { message: "요청이 너무 많습니다. 잠시 후 다시 시도하세요." } }, 429);
+    if (!rl.ok) return json({ error: { message: T().tooManyRequests } }, 429);
   } catch (_) {}
   const { tooBig, raw } = await readBodyLimited(req, 2048);
-  if (tooBig) return json({ error: { message: "잘못된 요청" } }, 413);
+  if (tooBig) return json({ error: { message: T().invalidRequest } }, 413);
   let body;
-  try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: "잘못된 요청" } }, 400); }
+  try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: T().invalidRequest } }, 400); }
+  lang = normalizeLocale(body && body.lang) || lang;
 
   const plan = PLANS[String(body.plan || "")];
-  if (!plan) return json({ error: { message: "알 수 없는 상품입니다." } }, 400);
+  if (!plan) return json({ error: { message: T().unknownPlan } }, 400);
   const provider = String(body.provider || plan.provider);
-  if (provider !== plan.provider) return json({ error: { message: "상품과 결제 수단이 맞지 않습니다." } }, 400);
+  if (provider !== plan.provider) return json({ error: { message: T().providerMismatch } }, 400);
 
   let phoneDigits = "";
   if (provider === "payapp") {
     phoneDigits = String(body.phone || "").replace(/\D/g, "");
     if (!/^01[0-9]{8,9}$/.test(phoneDigits)) {
-      return json({ error: { message: "휴대폰 번호를 01012345678 형식으로 입력하세요." } }, 400);
+      return json({ error: { message: T().phoneErr } }, 400);
     }
   }
 
@@ -412,7 +417,7 @@ async function handleCheckout(req, env) {
   try {
     licenseEnc = await encryptLicense(env, licenseKey);
   } catch (_) {
-    return json({ error: { message: "서버 설정 오류" } }, 503);
+    return json({ error: { message: T().serverConfigErr } }, 503);
   }
   const order = {
     id,
@@ -428,12 +433,12 @@ async function handleCheckout(req, env) {
   };
   if (provider === "payapp") order.phoneTail = phoneDigits.slice(-4);
   const created = await storeCall(env, "order_create", { order });
-  if (!created || !created.ok) return json({ error: { message: "주문을 만들지 못했습니다." } }, 500);
+  if (!created || !created.ok) return json({ error: { message: T().orderCreateFail } }, 500);
 
   if (provider === "payapp") {
     const pay = await payappCreatePayment(env, order, phoneDigits);
     if (!pay.ok) {
-      return json({ error: { message: "PayApp 결제 요청을 만들지 못했습니다. 잠시 후 다시 시도하세요." } }, 502);
+      return json({ error: { message: T().payappFail } }, 502);
     }
     if (pay.mulNo) await storeCall(env, "order_update", { id, patch: { payappMulNo: pay.mulNo } }).catch(() => {});
     return json({ orderId: id, payurl: pay.payurl });
@@ -443,15 +448,17 @@ async function handleCheckout(req, env) {
 
 async function handleOrderQuery(req, env) {
   const url = new URL(req.url);
+  const lang = detectLocale(req, url);
+  const T = buyStrings(lang);
   const id = url.searchParams.get("id") || "";
-  if (!ORDER_RE.test(id)) return json({ error: { message: "주문번호가 올바르지 않습니다." } }, 400);
+  if (!ORDER_RE.test(id)) return json({ error: { message: T.badOrderId } }, 400);
   try {
     const rl = await storeCall(env, "rl_hit", { key: "ord:" + clientIp(req), limit: 240, windowSec: 600 });
-    if (!rl.ok) return json({ error: { message: "요청이 너무 많습니다." } }, 429);
+    if (!rl.ok) return json({ error: { message: T.tooManyRequests } }, 429);
   } catch (_) {}
   const got = await storeCall(env, "order_get", { id });
   const o = got && got.order;
-  if (!o) return json({ error: { message: "주문을 찾을 수 없습니다." } }, 404);
+  if (!o) return json({ error: { message: T.orderNotFound } }, 404);
   const plan = PLANS[o.plan] || {};
   const out = {
     status: o.status,
@@ -471,14 +478,16 @@ async function handleOrderQuery(req, env) {
 }
 
 async function handleMe(req, env) {
+  const lang = detectLocale(req, new URL(req.url));
+  const T = buyStrings(lang);
   const token = bearer(req);
   if (!LICENSE_RE.test(token)) {
-    return json({ error: { message: "라이선스 키가 필요합니다." } }, 401);
+    return json({ error: { message: T.needLicense } }, 401);
   }
   const hash = await sha256Hex(token);
   const got = await storeCall(env, "license_get", { hash });
   const lic = got && got.license;
-  if (!lic || lic.disabled) return json({ error: { message: "라이선스 키를 찾을 수 없습니다." } }, 404);
+  if (!lic || lic.disabled) return json({ error: { message: T.licenseNotFound } }, 404);
   return json({
     credits: lic.credits || 0,
     tokens: lic.tokens || 0,
@@ -688,13 +697,18 @@ export default {
 
       // ---- Chrome extension credit store front-end -----------------------
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/buy" || url.pathname === "/buy/")) {
-        return new Response(buyHtml(env), { status: 200, headers: HTML_HEADERS });
+        const lang = detectLocale(req, url);
+        const headers = { ...HTML_HEADERS };
+        if (url.searchParams.has("lang")) {
+          headers["set-cookie"] = "ytlang=" + encodeURIComponent(lang) + "; Path=/; Max-Age=31536000; SameSite=Lax";
+        }
+        return new Response(buyHtml(env, lang), { status: 200, headers });
       }
       if (req.method === "GET" && url.pathname === "/buy.css") {
         return text(buyCss(), 200, "text/css; charset=utf-8");
       }
       if (req.method === "GET" && url.pathname === "/buy.js") {
-        return text(buyJs(), 200, "application/javascript; charset=utf-8");
+        return text(buyJs(detectLocale(req, url)), 200, "application/javascript; charset=utf-8");
       }
       if (req.method === "POST" && url.pathname === "/api/checkout") {
         return cors(await handleCheckout(req, env));
@@ -736,7 +750,9 @@ export default {
       return cors(json({ error: "not_found" }, 404));
     } catch (e) {
       console.error("proxy_error", String((e && e.message) || e));
-      return cors(json({ error: { message: "서버 오류" } }, 500));
+      let el = "ko";
+      try { el = detectLocale(req, new URL(req.url)); } catch (_) {}
+      return cors(json({ error: { message: buyStrings(el).serverErr } }, 500));
     }
   },
 };

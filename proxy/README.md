@@ -49,14 +49,16 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 
 | 엔드포인트 | 설명 |
 |---|---|
-| `GET /buy` (+`/buy.css`, `/buy.js`) | 충전 페이지 (PayApp 원화 · PayPal USD) |
-| `POST /api/checkout` `{plan, provider?, phone?}` | 주문 생성 → `{orderId, payurl}`. PayApp은 서버에서 `payrequest` 호출 |
-| `GET /api/order?id=` | 주문 상태. 결제 완료 시 라이선스 키(복호화) 반환 |
+| `GET /buy` (+`/buy.css`, `/buy.js`) | 충전 페이지 (PayApp 원화 · PayPal USD). `?lang=<locale>`로 47개 언어(ko + 확장 46개 로케일) 지원, `Accept-Language` 폴백, `?lang=` 사용 시 `ytlang` 쿠키 저장 |
+| `POST /api/checkout` `{plan, provider?, phone?, lang?}` | 주문 생성 → `{orderId, payurl}`. PayApp은 서버에서 `payrequest` 호출. `lang`/`Accept-Language` 기준으로 오류 메시지 다국어 |
+| `GET /api/order?id=&lang=` | 주문 상태. 결제 완료 시 라이선스 키(복호화) 반환. 오류 메시지 다국어 |
 | `POST /webhook/payapp` | feedbackurl. `pay_state=4` 완료, `9/64` 취소·환불(크레딧 회수), `70/71` 부분취소, `8/32` 요청취소 |
 | `POST /webhook/paypal` | IPN. `payment_status=Completed` → 크레딧 지급, `Refunded/Reversed` → 회수 |
-| `GET /api/me` | Bearer `ytk_…` → `{credits, tokens, totalSpent}` |
+| `GET /api/me` | Bearer `ytk_…` → `{credits, tokens, totalSpent}`. 오류 메시지 다국어(`lang`) |
 | `POST /v1/chat/completions` | Bearer `ytk_…`(확장) 또는 Play purchaseToken(앱). 확장은 UA 검사 없이 키로만 인증 |
 
 플랜(크레딧): `k1000`=1,000 / `k3000`=3,200 / `k5000`=5,500 / `k10000`=12,000 / `k30000`=39,000 · `u5`=6,000 / `u10`=13,000 / `u20`=28,000.
+
+다국어: `src/i18n.js` + `src/i18n-data.js`(47개 로케일). 확장 `i18n-data.js`의 기존 번역(앱명·서버명·문의/환불·복사 등)을 재사용하고 나머지 UI 문구는 `tools/gen-i18n.py`로 생성. `html lang`/`dir`(ar·he·fa·ur=RTL) 반영.
 
 보안 메모: 라이선스 키는 `ytk_`+160비트 랜덤, DB에는 SHA-256 해시만 저장. 주문 ID는 144비트 랜덤. 웹훅은 상수시간 비교 + 금액·통화·주문 대조 + 제공자 ref 멱등. PayPal IPN은 원문 역전송 검증 없이는 거부. 페이로드 크기 제한(체크아웃 2KB, 웹훅 32KB), 주문 생성 IP 레이트리밋, 충전 페이지 CSP `default-src 'none'`.

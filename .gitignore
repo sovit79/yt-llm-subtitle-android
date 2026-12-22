@@ -12,3 +12,5 @@ docs/.tmp/
 proxy/.wrangler/
 proxy/node_modules/
 proxy/.dev.vars
+
+proxy/tools/.i18n-cache.json
