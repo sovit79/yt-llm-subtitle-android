@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   PLANS, LICENSE_RE, ORDER_RE, newLicenseKey, newOrderId, ctEq, sha256Hex,
   encryptLicense, decryptLicense, payappVerifyFeedback, parseForm, paypalPayUrl,
+  PLAN_ALIASES, resolvePlan,
 } from "../src/payments.js";
 
 test("license key + order id format/entropy", () => {
@@ -100,4 +101,18 @@ test("plans are coherent (credits >= amount, strings match)", () => {
     assert.ok(["KRW", "USD"].includes(p.currency));
     if (p.provider === "payapp") assert.ok(p.amount >= 1000, "PayApp minimum is 1000 KRW");
   }
+});
+
+test("v1000 alias resolves to k1000 without adding a /buy row", () => {
+  // VidWall GitHub APK v1.4.0 posts plan "v1000" -> must not 400.
+  assert.equal(resolvePlan("v1000"), PLANS.k1000);
+  assert.equal(resolvePlan("k1000"), PLANS.k1000);
+  assert.equal(resolvePlan("nope"), null);
+  assert.equal(resolvePlan(""), null);
+  assert.equal(resolvePlan(undefined), null);
+  assert.equal(resolvePlan("__proto__"), null);
+  assert.equal(PLAN_ALIASES.v1000, "k1000");
+  // /buy renders Object.values(PLANS): alias must NOT be a PLANS key.
+  assert.equal(Object.keys(PLANS).includes("v1000"), false);
+  assert.equal(Object.values(PLANS).filter((p) => p.amount === 1000 && p.currency === "KRW").length, 1);
 });

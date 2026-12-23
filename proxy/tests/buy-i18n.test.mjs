@@ -103,3 +103,88 @@ test("format fills placeholders", () => {
   assert.equal(format("Balance {credits} · {tokens}", { credits: 10, tokens: 5 }), "Balance 10 · 5");
   assert.equal(format("x {missing} y", {}), "x  y");
 });
+
+// ---- runtime harness for the generated /buy.js browser script ---------------
+import vm from "node:vm";
+
+function runBuyJs(search, lang = "ko") {
+  const js = buyJs(lang);
+  const els = {};
+  const mkEl = (id) => {
+    if (!els[id]) {
+      els[id] = {
+        id, textContent: "", value: "", disabled: false, checked: false, className: "",
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        addEventListener() {}, focus() {}, select() {}, remove() {},
+        getAttribute() { return null; },
+      };
+    }
+    return els[id];
+  };
+  const fetches = [];
+  const intervals = [];
+  const ctx = {
+    document: {
+      documentElement: { getAttribute: (n) => (n === "lang" ? lang : null) },
+      getElementById: mkEl,
+      querySelectorAll: () => [],
+      createElement: () => mkEl("__tmp"),
+      body: { appendChild() {} },
+      addEventListener() {},
+    },
+    location: { search, href: "https://yt-llm-subtitle-proxy.example/buy" + search },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { clipboard: { writeText: async () => {} }, language: lang },
+    URLSearchParams,
+    fetch: async (u) => {
+      fetches.push(String(u));
+      return { ok: true, json: async () => ({ status: "pending" }) };
+    },
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval() {},
+    setTimeout() {},
+    console,
+  };
+  ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+  vm.runInNewContext(js, ctx);
+  return { els, fetches, intervals };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("PayPal cancel_return (?canceled=1) shows canceled state and does not poll", async () => {
+  const r = runBuyJs("?order=AAAAAAAAAAAAAAAAAAAAAAAA&canceled=1&lang=ko", "ko");
+  await tick();
+  assert.equal(r.els.orderTitle.textContent, "결제가 취소되었습니다");
+  assert.equal(r.els.orderSub.textContent, "다시 충전하려면 위에서 금액을 선택하세요.");
+  assert.deepEqual(r.fetches, [], "canceled return must not hit /api/order");
+  assert.equal(r.intervals.length, 0, "canceled return must not start the poll timer");
+});
+
+test("normal PayPal return (no canceled flag) still polls /api/order", async () => {
+  const r = runBuyJs("?order=AAAAAAAAAAAAAAAAAAAAAAAA&lang=ko", "ko");
+  await tick();
+  assert.ok(r.fetches.some((u) => u.startsWith("/api/order?id=AAAAAAAAAAAAAAAAAAAAAAAA")), "poll request missing");
+  assert.equal(r.intervals.length, 1);
+  assert.ok(r.els.orderTitle.textContent.includes("결제 확인 중"));
+});
+
+test("ko paypalNote warns about Korea-registered PayPal accounts and all locales carry the PayApp fallback", () => {
+  const ko = BUY_I18N.ko.paypalNote;
+  assert.ok(ko.includes("한국에 등록된 PayPal 계정"), "ko paypalNote missing Korea-registered account warning");
+  assert.ok(ko.includes("PayApp(₩)"), "ko paypalNote missing PayApp fallback");
+  assert.ok(ko.includes("{email}"), "ko paypalNote missing {email} placeholder");
+  for (const l of BUY_LOCALES) {
+    assert.ok(BUY_I18N[l].paypalNote.includes("PayPal"), `${l}.paypalNote lost PayPal`);
+    assert.ok(BUY_I18N[l].paypalNote.includes("PayApp(₩)"), `${l}.paypalNote lost PayApp(₩)`);
+    if (l !== "ko") assert.notEqual(BUY_I18N[l].paypalNote, ko, `${l}.paypalNote not translated`);
+  }
+  const env = { PAYPAL_EMAIL: "hsstaple79@gmail.com" };
+  const koHtml = buyHtml(env, "ko");
+  assert.ok(koHtml.includes("한국에 등록된 PayPal 계정"), "ko /buy HTML missing warning");
+  assert.ok(koHtml.includes("hsstaple79@gmail.com"), "ko /buy HTML missing PayPal email");
+  assert.ok(!koHtml.includes("{email}"), "unfilled {email} placeholder in ko /buy HTML");
+  const enHtml = buyHtml(env, "en");
+  assert.ok(enHtml.includes("PayPal (USD)"), "en /buy note not rendered in English");
+  assert.ok(!enHtml.includes("한국에 등록된 PayPal 계정"), "ko wording leaked into en /buy HTML");
+});

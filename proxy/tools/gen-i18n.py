@@ -31,7 +31,7 @@ SRC = {
   "credits":"크레딧",
   "bonus":"보너스",
   "phoneLabel":"휴대폰 번호 (PayApp 결제 요청에 필요, 숫자만)",
-  "paypalNote":"PayPal(USD)은 {email} 계정으로 청구됩니다. 결제 후 키가 표시됩니다.",
+  "paypalNote":"PayPal(USD)은 {email} 계정으로 청구됩니다. 한국에 등록된 PayPal 계정으로는 한국 PayPal 계정에 결제가 되지 않을 수 있습니다 — 카드 결제 또는 PayApp(₩)을 이용하세요. 결제 후 키가 표시됩니다.",
   "payBtn":"결제 진행",
   "haveKey":"이미 키가 있나요?",
   "haveKeySub":"충전한 크레딧 잔액을 확인하세요.",
@@ -44,6 +44,8 @@ SRC = {
   "paidSub":"위 라이선스 키를 복사해 확장 설정에 붙여넣으세요. 키는 비밀번호처럼 보관하세요.",
   "refundedTitle":"결제가 취소되었습니다",
   "refundedSub":"다시 충전하려면 위에서 금액을 선택하세요.",
+  "orderChecking":"결제 확인 중…",
+  "orderSub":"결제가 완료되면 자동으로 라이선스 키가 표시됩니다. 이 화면을 닫지 마세요.",
   "waitMsg":"결제를 마치셨다면 잠시만 기다려 주세요. 자동 확인됩니다.",
   "delayMsg":"결제 확인이 지연되고 있습니다. sovit79@gmail.com으로 주문번호 {id}를 보내주세요.",
   "orderNotFound":"주문을 찾을 수 없습니다.",
@@ -169,7 +171,32 @@ def main():
     final = {}
     for lang in ["ko"] + LANGS:
         if lang != "ko" and lang in cache and cache[lang].get("_done"):
-            tr = cache[lang]
+            tr = dict(cache[lang])
+            missing = [k for k in SRC if not tr.get(k)]
+            if missing:
+                # ko source strings added/changed since this locale was cached:
+                # translate only the missing keys and persist the cache.
+                print("retranslating", lang, ",".join(missing), flush=True)
+                target = MM.get(lang, lang)
+                eidx = 0
+                for k in missing:
+                    for _attempt in range(6):
+                        try:
+                            got = fetch_chunk(SRC[k], target, EMAILS[eidx % len(EMAILS)])
+                            if got.strip():
+                                tr[k] = got.strip()
+                                break
+                        except Exception as e:
+                            if str(e) == "quota":
+                                eidx += 1
+                                if eidx >= len(EMAILS) * 2:
+                                    break
+                                time.sleep(1.0)
+                            else:
+                                time.sleep(0.5)
+                    time.sleep(0.2)
+                cache[lang] = dict(tr, _done=True)
+                json.dump(cache, open(CACHE, "w", encoding="utf-8"), ensure_ascii=False)
         elif lang == "ko":
             tr = {k: SRC[k] for k in SRC}
         else:
@@ -184,16 +211,29 @@ def main():
             tr["_done"] = True
             cache[lang] = tr
             json.dump(cache, open(CACHE, "w", encoding="utf-8"), ensure_ascii=False)
-        # Assemble final dict: reused extension strings + translated
-        extName = ext_val(o, lang, "AI 자막 리번역") or "AI Subtitle Retranslate"
-        serverName = ext_val(o, lang, "AI 자막 크레딧 서버") or "AI Subtitle Credit Server"
-        runBtn = ext_val(o, lang, "번역 다시 실행") or "Run translation"
-        creditTopup = ext_val(o, lang, "크레딧 충전") or "Credit top-up"
-        subLine1 = ext_val(o, lang, "내 LLM 키가 없어도 크레딧을 충전해 번역할 수 있습니다.") or ""
-        subLine2 = ext_val(o, lang, "크레딧은 자막 묶음(약 48줄)당 최소 1크레딧 차감됩니다(1크레딧 ≈ 1원, 토큰이 많으면 조금 더). 잔액은 충전 페이지에서 키로 확인할 수 있습니다.") or ""
-        footer1 = ext_val(o, lang, "라이선스 키는 비밀번호처럼 보관하세요. 사용 전 크레딧은 결제 후 7일 내 전액 환불, 문의: sovit79@gmail.com") or ""
-        copied = ext_val(o, lang, "복사됨!") or "Copied!"
-        copyLong = ext_val(o, lang, "길게 눌러 복사") or "Press and hold to copy"
+        # Assemble final dict: reused extension strings + translated.
+        # The extension data has no "ko" (Korean is its source language), so
+        # ext_val("ko", ...) would fall through to English; keep Korean here.
+        if lang == "ko":
+            extName = "AI 자막 리번역"
+            serverName = "AI 자막 크레딧 서버"
+            runBtn = "번역 다시 실행"
+            creditTopup = "크레딧 충전"
+            subLine1 = "내 LLM 키가 없어도 크레딧을 충전해 번역할 수 있습니다."
+            subLine2 = "크레딧은 자막 묶음(약 48줄)당 최소 1크레딧 차감됩니다(1크레딧 ≈ 1원, 토큰이 많으면 조금 더). 잔액은 충전 페이지에서 키로 확인할 수 있습니다."
+            footer1 = "라이선스 키는 비밀번호처럼 보관하세요. 사용 전 크레딧은 결제 후 7일 내 전액 환불, 문의: sovit79@gmail.com"
+            copied = "복사됨!"
+            copyLong = "길게 눌러 복사"
+        else:
+            extName = ext_val(o, lang, "AI 자막 리번역") or "AI Subtitle Retranslate"
+            serverName = ext_val(o, lang, "AI 자막 크레딧 서버") or "AI Subtitle Credit Server"
+            runBtn = ext_val(o, lang, "번역 다시 실행") or "Run translation"
+            creditTopup = ext_val(o, lang, "크레딧 충전") or "Credit top-up"
+            subLine1 = ext_val(o, lang, "내 LLM 키가 없어도 크레딧을 충전해 번역할 수 있습니다.") or ""
+            subLine2 = ext_val(o, lang, "크레딧은 자막 묶음(약 48줄)당 최소 1크레딧 차감됩니다(1크레딧 ≈ 1원, 토큰이 많으면 조금 더). 잔액은 충전 페이지에서 키로 확인할 수 있습니다.") or ""
+            footer1 = ext_val(o, lang, "라이선스 키는 비밀번호처럼 보관하세요. 사용 전 크레딧은 결제 후 7일 내 전액 환불, 문의: sovit79@gmail.com") or ""
+            copied = ext_val(o, lang, "복사됨!") or "Copied!"
+            copyLong = ext_val(o, lang, "길게 눌러 복사") or "Press and hold to copy"
         d = {}
         for k in SRC:
             v = tr.get(k) or SRC[k]

@@ -40,12 +40,13 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 |---|---|---|
 | `STORE` | Durable Object | 라이선스(해시)·주문·크레딧 원장·멱등 키·레이트리밋 |
 | `LICENSE_ENC_KEY` | secret | 주문에 임시 보관하는 라이선스 키 AES-GCM 암호화 키 (32B hex) |
-| `ADMIN_TOKEN` | secret | 관리자 API(`/api/admin/grant|revoke|license|order`) Bearer 토큰 |
+| `ADMIN_TOKEN` | secret | 관리자 API(`/api/admin/grant|revoke|license|order|orders`) Bearer 토큰 |
 | `PAYAPP_USERID` / `PAYAPP_LINKKEY` / `PAYAPP_LINKVAL` | var/secret/secret | PayApp 가맹점 인증. `PAYAPP_REQUESTKEY`(secret, 선택) 설정 시 웹훅 hash(`sha256(userid+responsedate+requestkey)`)까지 검증 |
 | `PAYPAL_EMAIL` | var | PayPal 표준결제 수취 이메일. `_xclick` + IPN(`ipnpb.paypal.com` 역검증) |
 | `PUBLIC_BASE` | var | 공개 URL (`https://yt-llm-subtitle-proxy.sovit79.workers.dev`) |
 | `CREDITS_PER_1K_TOKENS` | var | 1,000 토큰당 차감 크레딧 (기본 5, 1크레딧≈1원) |
 | `LICENSE_DAILY_REQUESTS` / `LICENSE_DAILY_CHARS` / `LICENSE_MAX_CONCURRENT` | var | 라이선스 키 일일·동시 한도 (확장은 6병렬) |
+| `SALE_TG_TOKEN` / `SALE_TG_CHAT` | secret/secret (선택) | 결제 완료(페이앱 `pay_state=4`·PayPal `Completed`, 중복 웹훅 제외) 시 텔레그램 매출 알림. 둘 중 하나라도 없으면 알림 생략(웹훅은 정상) |
 
 | 엔드포인트 | 설명 |
 |---|---|

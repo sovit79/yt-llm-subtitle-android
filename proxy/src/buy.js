@@ -176,6 +176,45 @@ export function buyJs(lang = "ko") {
   var lang = document.documentElement.getAttribute("lang") || ${JSON.stringify(lang)};
   var qs = new URLSearchParams(location.search);
   var orderId = qs.get("order") || "";
+  // ---- UTM attribution (7-day localStorage TTL, never blocks checkout) ----
+  var UTM_KEYS = ["source", "medium", "campaign", "content"];
+  var UTM_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+  var UTM_TTL = 7 * 24 * 60 * 60 * 1000;
+  function readUtm() {
+    try {
+      var raw = localStorage.getItem("yt_utm");
+      if (!raw) return {};
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== "object" || !o.ts || (Date.now() - Number(o.ts)) > UTM_TTL) {
+        localStorage.removeItem("yt_utm");
+        return {};
+      }
+      var out = {};
+      for (var i = 0; i < UTM_KEYS.length; i++) {
+        var k = UTM_KEYS[i];
+        if (typeof o[k] === "string" && UTM_RE.test(o[k])) out[k] = o[k];
+      }
+      return out;
+    } catch (e) { return {}; }
+  }
+  function captureUtm() {
+    try {
+      var found = {};
+      var any = false;
+      for (var i = 0; i < UTM_KEYS.length; i++) {
+        var k = UTM_KEYS[i];
+        var v = qs.get("utm_" + k);
+        if (!v) continue;
+        v = String(v).trim().slice(0, 64);
+        if (UTM_RE.test(v)) { found[k] = v; any = true; }
+      }
+      if (any) {
+        found.ts = Date.now();
+        localStorage.setItem("yt_utm", JSON.stringify(found));
+      }
+    } catch (e) { /* private mode / disabled storage: ignore */ }
+  }
+  captureUtm();
   var selected = null;
   var payMsg = document.getElementById("payMsg");
   var payBtn = document.getElementById("payBtn");
@@ -203,7 +242,7 @@ export function buyJs(lang = "ko") {
 
   if (payBtn) payBtn.addEventListener("click", async function () {
     if (!selected) return;
-    var body = { plan: selected.plan, provider: selected.provider, lang: lang };
+    var body = { plan: selected.plan, provider: selected.provider, lang: lang, utm: readUtm() };
     if (selected.provider === "payapp") {
       var digits = (phone && phone.value ? phone.value : "").replace(/\\D/g, "");
       if (!/^01[0-9]{8,9}$/.test(digits)) {
@@ -236,6 +275,14 @@ export function buyJs(lang = "ko") {
   var orderCard = document.getElementById("orderCard");
   if (orderId && orderCard) {
     orderCard.classList.remove("hide");
+    if (qs.get("canceled") === "1") {
+      // Buyer came back from PayPal via cancel_return (?order=..&canceled=1).
+      // PayPal returns no status change for an abandoned checkout, so show the
+      // canceled state right away instead of polling "checking" for 10 minutes.
+      document.getElementById("orderTitle").textContent = I18N.refundedTitle;
+      document.getElementById("orderSub").textContent = I18N.refundedSub;
+      text(document.getElementById("orderMsg"), "");
+    } else {
     var timer = null;
     var tries = 0;
     var poll = async function () {
@@ -268,6 +315,7 @@ export function buyJs(lang = "ko") {
     };
     poll();
     timer = setInterval(poll, 3000);
+    }
   }
 
   var copyBtn = document.getElementById("copyKeyBtn");

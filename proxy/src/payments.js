@@ -24,6 +24,15 @@ export const PLANS = {
   u20: { id: "u20", provider: "paypal", currency: "USD", amount: 20, credits: 28000, label: "$20", bonus: "+8,000" },
 };
 
+// Plan id aliases — keep alternate/legacy plan ids working without adding
+// duplicate rows to the /buy page. VidWall GitHub APK v1.4.0 posts "v1000".
+export const PLAN_ALIASES = { v1000: "k1000" };
+
+export function resolvePlan(id) {
+  const key = PLAN_ALIASES[String(id || "")] || String(id || "");
+  return PLANS[key] || null;
+}
+
 export const GOODNAME = "AI 자막 리번역 크레딧";
 
 // --- small crypto helpers --------------------------------------------------

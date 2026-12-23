@@ -16,11 +16,22 @@ async function put(store, key, val) {
   return val;
 }
 
+// UTM is analytics-only metadata on an order. Legacy orders (no utm field)
+// normalize to null so order_list/order_get stay backward compatible.
+const UTM_FIELDS = ["source", "medium", "campaign", "content"];
+function normalizeUtm(u) {
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null;
+  const out = {};
+  for (const k of UTM_FIELDS) {
+    if (typeof u[k] === "string" && u[k]) out[k] = u[k].slice(0, 64);
+  }
+  return out;
+}
+
 const OPS = {
   async ping() {
     return { ok: true, ts: now() };
   },
-
   // ---- licenses ---------------------------------------------------------
   async license_get(store, p) {
     if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
@@ -94,13 +105,33 @@ const OPS = {
     const key = "ord:" + o.id;
     const existing = await get(store, key);
     if (existing) { existing.duplicate = true; return { ok: true, order: existing }; }
-    await put(store, key, o);
-    return { ok: true, order: o };
+    const rec = { ...o };
+    rec.utm = normalizeUtm(o.utm != null ? o.utm : p.utm) || {};
+    await put(store, key, rec);
+    return { ok: true, order: rec };
   },
 
   async order_get(store, p) {
     if (typeof p.id !== "string") return { ok: false, error: "bad_id" };
-    return { ok: true, order: await get(store, "ord:" + p.id) };
+    const rec = await get(store, "ord:" + p.id);
+    if (rec && typeof rec === "object") rec.utm = normalizeUtm(rec.utm);
+    return { ok: true, order: rec };
+  },
+
+  // Admin listing: newest first, capped so the DO response stays small.
+  async order_list(store, p) {
+    const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 100, 1), 500);
+    const map = await store.state.storage.list({ prefix: "ord:", limit: 1000 });
+    const orders = [];
+    for (const v of map.values()) {
+      if (!v || typeof v !== "object") continue;
+      const o = { ...v };
+      delete o.licenseEnc;
+      o.utm = normalizeUtm(v.utm);
+      orders.push(o);
+    }
+    orders.sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+    return { ok: true, orders: orders.slice(0, limit), total: orders.length };
   },
 
   async order_update(store, p) {

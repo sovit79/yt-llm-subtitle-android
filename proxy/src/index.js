@@ -8,11 +8,12 @@ import { Store, storeCall } from "./store.js";
 import { buyCss, buyHtml, buyJs } from "./buy.js";
 import { detectLocale, normalizeLocale, buyStrings, format } from "./i18n.js";
 import {
-  PLANS, GOODNAME, publicBase, LICENSE_RE, ORDER_RE,
+  PLANS, GOODNAME, publicBase, LICENSE_RE, ORDER_RE, resolvePlan,
   sha256Hex, newOrderId, newLicenseKey, ctEq, encryptLicense, decryptLicense,
   payappCreatePayment, payappVerifyFeedback, paypalPayUrl, paypalEmail,
   paypalVerifyIpn, parseForm,
 } from "./payments.js";
+import { notifySale } from "./notify.js";
 
 export { Store };
 
@@ -382,6 +383,22 @@ async function handleChat(req, env) {
 // ---------------------------------------------------------------------------
 // Checkout / orders / license self-service
 // ---------------------------------------------------------------------------
+// UTM attribution: analytics-only metadata. Whitelist + 64-char truncation;
+// never affects price, plan, credits or the payment flow.
+const UTM_FIELDS = ["source", "medium", "campaign", "content"];
+const UTM_VALUE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+export function sanitizeUtm(input) {
+  const out = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return out;
+  for (const k of UTM_FIELDS) {
+    const v = input[k];
+    if (typeof v !== "string") continue;
+    const s = v.trim().slice(0, 64);
+    if (UTM_VALUE_RE.test(s)) out[k] = s;
+  }
+  return out;
+}
+
 async function handleCheckout(req, env) {
   const ip = clientIp(req);
   const url0 = new URL(req.url);
@@ -397,7 +414,7 @@ async function handleCheckout(req, env) {
   try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: T().invalidRequest } }, 400); }
   lang = normalizeLocale(body && body.lang) || lang;
 
-  const plan = PLANS[String(body.plan || "")];
+  const plan = resolvePlan(body.plan);
   if (!plan) return json({ error: { message: T().unknownPlan } }, 400);
   const provider = String(body.provider || plan.provider);
   if (provider !== plan.provider) return json({ error: { message: T().providerMismatch } }, 400);
@@ -430,6 +447,7 @@ async function handleCheckout(req, env) {
     createdAt: Date.now(),
     licenseHash,
     licenseEnc,
+    utm: sanitizeUtm(body.utm),
   };
   if (provider === "payapp") order.phoneTail = phoneDigits.slice(-4);
   const created = await storeCall(env, "order_create", { order });
@@ -535,7 +553,10 @@ async function handlePayappWebhook(req, env) {
       }
       const r = await storeCall(env, "order_pay", { id: orderId, paidAmount: price, providerRef: mulNo || undefined });
       if (!r || !r.ok) console.warn("payapp_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
-      else console.log(JSON.stringify({ evt: "payapp_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+      else {
+        console.log(JSON.stringify({ evt: "payapp_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+        if (!r.already) await notifySale(env, { provider: "payapp", orderId, amount: price, credits: order.credits, plan: order.plan, ref: mulNo });
+      }
       return text("SUCCESS", 200);
     }
     if (payState === "9" || payState === "64") {
@@ -599,7 +620,10 @@ async function handlePaypalWebhook(req, env) {
       }
       const r = await storeCall(env, "order_pay", { id: orderId, paidAmount: gross, providerRef: txnId || undefined });
       if (!r || !r.ok) console.warn("paypal_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
-      else console.log(JSON.stringify({ evt: "paypal_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+      else {
+        console.log(JSON.stringify({ evt: "paypal_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
+        if (!r.already) await notifySale(env, { provider: "paypal", orderId, amount: gross, credits: order.credits, plan: order.plan, ref: txnId });
+      }
       return text("", 200);
     }
     if (status === "Refunded" || status === "Reversed") {
@@ -670,6 +694,11 @@ async function handleAdmin(req, env, action) {
     const o = { ...r.order };
     delete o.licenseEnc;
     return json({ ok: true, order: o });
+  }
+  if (action === "orders") {
+    const r = await storeCall(env, "order_list", { limit: body.limit });
+    if (!r || !r.ok) return json({ error: { message: "list_failed" } }, 500);
+    return json({ ok: true, orders: r.orders, total: r.total });
   }
   return json({ error: { message: "unknown_action" } }, 404);
 }
