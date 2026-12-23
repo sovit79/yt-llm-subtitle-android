@@ -15,7 +15,8 @@
 - **업데이트 글 (1.0.2)**: [유튜브 자막 번역 앱 1.0.2 업데이트 — 플로팅 '자막' 버튼, 끌어서 끄기 (티스토리)](https://sovit79.tistory.com/249)
 - **업데이트 글 (1.0.4)**: [유튜브 자막 번역 앱 1.0.4 업데이트 — 중국 드라마 자막이 중국어로 나오던 버그 4개를 잡았다 (티스토리)](https://sovit79.tistory.com/255)
 - **Chrome 확장 홍보 카드·공유 버튼 (1.0.5)** — 홈 화면에서 Chrome 웹 스토어 설치 링크와 공유 버튼(앱 소개 + Play/Chrome 링크)을 사용자 언어로 표시
-- **릴리스**: [v1.0.5](https://github.com/sovit79/yt-llm-subtitle-android/releases/tag/v1.0.5)
+- **자막 유지 수정 (1.0.6)** — 다른 앱에 갔다 돌아오거나 광고 뒤에도 자막이 유지됩니다. 유튜브가 같은 영상의 제목을 번역 제목/원제목으로 번갈아 알려줄 때 길이·채널·재생 위치로 같은 영상임을 판별하고, 번역 제목은 길이+채널로 다시 찾습니다
+- **릴리스**: [v1.0.6](https://github.com/sovit79/yt-llm-subtitle-android/releases/tag/v1.0.6) (이전 [v1.0.5](https://github.com/sovit79/yt-llm-subtitle-android/releases/tag/v1.0.5))
 
 ## 스크린샷
 
@@ -109,6 +110,9 @@ cd yt-llm-subtitle-android
 | zh→ko 번역 | 오버레이 캡처 | 중국 드라마 `qOTk9VH7l1Y` 자막 6537줄 전부 한국어 번역, 오버레이 캡처 `docs/images/blog104-overlay.png` |
 | 공유 냉시작 | 로그 `manual share`→`resolved` | 서비스 꺼진 상태에서 공유 → 약 0.9초만에 영상 해석, 캐시 번역 로드 |
 | 캐시 초기화 | 로그 `reset requested` + 캐시 폴더 | `cleared 3 cache files` · `ytcache` 비어 있음 · 설정은 유지 |
+| 1.0.6 내부 테스트 | Play Console 트랙 요약 | `최신 출시 버전: 7 (1.0.6)` · `내부 테스터에게 제공됨` (12월 23일 11:55) |
+| 번역 제목 전환 대응 | logcat `title flip for same video` | 다른 앱 복귀 시 제목이 번역 제목으로 바뀌어도 `cues=3914` 유지·재분석 없음(이전엔 `resolution failed` → 자막 0) |
+| 길이+채널 폴백 | logcat `duration+channel pick` | `title_map`에서 원제목 키를 지우고 열어도 `duration+channel pick=glybbiy1whA dur=true` → 캐시 3914줄 로드 |
 
 ## 함정 (직접 겪은 것)
 
@@ -123,6 +127,7 @@ cd yt-llm-subtitle-android
 9. **부분 번역을 "번역 완료"로 저장** — 청크가 실패해도 `completed=true`로 캐시해서 나머지가 빈 채였습니다. 모든 줄이 채워졌을 때만 완료로 저장하고, 완료가 아니면 다음 분석에서 이어서 번역합니다.
 10. **삼성 One UI의 접근성 설정** — `settings put secure enabled_accessibility_services`로 넣어도 시스템이 되돌립니다. 설정 화면에서 직접 토글해야 하고, 앱을 `force-stop`하면 권한이 풀립니다. 재설치 직후에는 설정이 "사용 중"으로 보여도 실제로 바인딩되지 않을 수 있습니다(`dumpsys accessibility`의 `Bound services`가 비어 있음) — 설정 화면에서 껐다 켜거나 재부팅해야 붙습니다.
 11. **Play Console 접근성/FGS 선언** — 둘 다 권한 사용 모습을 보여주는 **동영상 링크**가 필수입니다(데모 영상이 그것).
+12. **화면 전환·광고 뒤 자막이 사라짐(1.0.6 수정)** — 유튜브는 같은 영상의 MediaSession 제목을 원제목 ↔ 번역 제목으로 번갈아 주고, 광고 중에는 번역 제목 + 광고 길이(예: 53000ms)를 줍니다. 앱이 제목 변경을 새 영상으로 보고 `cues`를 비운 뒤 번역 제목을 검색하지만 검색이 못 찾아(`resolution failed`) 실패가 박혔습니다. 길이·채널·재생 위치로 같은 영상을 판별해 `cues`를 유지하고, 해석한 영상을 `vid_index`(id·길이·채널)에 남겨 번역 제목도 길이+채널로 다시 찾도록 고쳤습니다.
 
 ## 파일 구조
 
