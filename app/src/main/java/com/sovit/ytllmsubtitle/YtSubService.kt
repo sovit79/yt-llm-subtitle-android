@@ -55,6 +55,8 @@ class YtSubService : Service() {
     @Volatile private var analysisForTitle: String = ""
     @Volatile private var pendingTicks: Int = 0
     @Volatile private var lastOverlayEnabled: Boolean = true
+    /** Length (ms) of the video we resolved last — used to ignore title-only changes for the same video. */
+    @Volatile private var resolvedDurMs: Long = 0L
     /** True while a shared video is being loaded; pollLoop must not cancel it with its own analysis. */
     @Volatile private var manualShareActive: Boolean = false
     @Volatile private var shareGen: Int = 0
@@ -249,24 +251,41 @@ class YtSubService : Service() {
                         val t = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
                             ?: md?.description?.title?.toString() ?: ""
                         if (t.isNotBlank() && t != sessionTitle) {
-                            sessionTitle = t
-                            sessionDurationMs = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-                            sessionArtist = md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                            val prevTitle = sessionTitle
+                            val durNow = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                            val artistNow = md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                                 ?: md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+                            // YouTube swaps the MediaSession title between the original title and its localized
+                            // translation for the SAME video (after returning from another app, after an ad, ...).
+                            // Same duration + playback still running = title-only change: keep the cues we have and
+                            // remember the new title so later sessions resolve it instantly instead of failing the search.
+                            val artistSame = artistNow.isBlank() || sessionArtist.isBlank() ||
+                                CueLogic.normalizeTitle(artistNow) == CueLogic.normalizeTitle(sessionArtist)
+                            val sameVideo = videoId.isNotBlank() && resolvedDurMs > 0 && durNow > 0 &&
+                                kotlin.math.abs(durNow - resolvedDurMs) <= 2000 && currentTimeMs() > 2500 && artistSame
+                            sessionTitle = t
+                            sessionDurationMs = durNow
+                            sessionArtist = artistNow
                             pendingTicks = 0
-                            val mediaId = md?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
-                            var hintId = if (mediaId != null && ID_RE.matches(mediaId)) mediaId else null
-                            if (hintId == null && md != null) {
-                                for (k in md.keySet()) {
-                                    if (k.startsWith("android.media.metadata.") && k != MediaMetadata.METADATA_KEY_MEDIA_ID) continue
-                                    val v = md.getString(k) ?: continue
-                                    if (ID_RE.matches(v)) { hintId = v; break }
-                                    val m = ID_RE.find(v)?.value
-                                    if (m != null) { hintId = m; break }
+                            if (sameVideo) {
+                                analysisForTitle = t
+                                saveTitleMap(t, videoId)
+                                Log.i(TAG, "title flip for same video vid=$videoId dur=$durNow: '$prevTitle' -> '$t'")
+                            } else {
+                                val mediaId = md?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+                                var hintId = if (mediaId != null && ID_RE.matches(mediaId)) mediaId else null
+                                if (hintId == null && md != null) {
+                                    for (k in md.keySet()) {
+                                        if (k.startsWith("android.media.metadata.") && k != MediaMetadata.METADATA_KEY_MEDIA_ID) continue
+                                        val v = md.getString(k) ?: continue
+                                        if (ID_RE.matches(v)) { hintId = v; break }
+                                        val m = ID_RE.find(v)?.value
+                                        if (m != null) { hintId = m; break }
+                                    }
                                 }
+                                sessionHintId = hintId
+                                Log.i(TAG, "media session title=$t mediaId=$mediaId dur=$sessionDurationMs artist=$sessionArtist hint=$hintId")
                             }
-                            sessionHintId = hintId
-                            Log.i(TAG, "media session title=$t mediaId=$mediaId dur=$sessionDurationMs artist=$sessionArtist hint=$hintId")
                         }
                         if (t.isNotBlank() && t == sessionTitle && analysisForTitle != t && !manualShareActive) {
                             pendingTicks++
@@ -353,6 +372,7 @@ class YtSubService : Service() {
         translations = emptyList()
         finalTranslationsRef.set(null)
         videoId = ""
+        resolvedDurMs = 0L
         notifyStatus(I18n.t("영상 분석 중…"))
         SettingsStore.setStatus(this, I18n.t("영상 분석 중…"), title, "")
         analysisJob = scope.launch {
@@ -396,6 +416,18 @@ class YtSubService : Service() {
             if (remembered != null) {
                 val wi = YoutubeClient.fetchWatchInfo(remembered)
                 if (wi != null && (titleOk(wi) || durOk(wi))) { vid = remembered; info = wi }
+            }
+        }
+        // 2b) localized MediaSession titles are not searchable — match a previously resolved video by
+        // exact duration + channel name instead.
+        if (vid.isEmpty() && durationMs > 0) {
+            val byDur = findVidByDuration(durationMs, artist)
+            if (byDur != null) {
+                val wi = YoutubeClient.fetchWatchInfo(byDur)
+                if (wi != null && durOk(wi)) {
+                    vid = byDur; info = wi
+                    Log.i(TAG, "duration+channel pick=$vid dur=${durOk(wi)}")
+                }
             }
         }
         // 3) search by (possibly localized) title and match by exact title or duration
@@ -471,6 +503,8 @@ class YtSubService : Service() {
 
     private suspend fun processVideo(vid: String, info: WatchInfo, title: String) {
         videoId = vid
+        resolvedDurMs = info.lengthSeconds * 1000L
+        rememberVid(vid, info.lengthSeconds, info.author)
         if (!settings.subActive) {
             val msg = I18n.t("구독이 필요합니다 · 홈 탭에서 월 구독을 시작해 주세요")
             notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
@@ -593,6 +627,51 @@ class YtSubService : Service() {
         val o = org.json.JSONObject()
         for ((k, v) in map.entries.toList().takeLast(200)) o.put(k, v)
         getSharedPreferences("ytsub_prefs", Context.MODE_PRIVATE).edit().putString("title_map", o.toString()).apply()
+    }
+
+    // --- duration index -------------------------------------------------------
+    // The MediaSession title is sometimes the localized (translated) title, which YouTube search
+    // cannot match. Remember every video we resolved (id + length + channel) to recognise it again.
+    private fun loadVidIndex(): org.json.JSONArray {
+        val raw = getSharedPreferences("ytsub_prefs", Context.MODE_PRIVATE).getString("vid_index", null)
+        if (raw.isNullOrBlank()) return org.json.JSONArray()
+        return try { org.json.JSONArray(raw) } catch (_: Throwable) { org.json.JSONArray() }
+    }
+
+    private fun rememberVid(vid: String, durSec: Long, author: String) {
+        if (vid.isBlank() || durSec <= 0) return
+        try {
+            val arr = loadVidIndex()
+            val out = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("id") == vid) continue
+                out.put(o)
+            }
+            out.put(org.json.JSONObject().put("id", vid).put("dur", durSec).put("author", author))
+            val trimmed = org.json.JSONArray()
+            for (i in maxOf(0, out.length() - 200) until out.length()) trimmed.put(out.get(i))
+            getSharedPreferences("ytsub_prefs", Context.MODE_PRIVATE).edit().putString("vid_index", trimmed.toString()).apply()
+        } catch (_: Throwable) {}
+    }
+
+    private fun findVidByDuration(durationMs: Long, artist: String): String? {
+        if (durationMs <= 0) return null
+        val a = CueLogic.normalizeTitle(artist)
+        return try {
+            val arr = loadVidIndex()
+            for (i in arr.length() - 1 downTo 0) {
+                val o = arr.optJSONObject(i) ?: continue
+                val dur = o.optLong("dur", 0L)
+                if (dur <= 0 || kotlin.math.abs(dur * 1000 - durationMs) > 2000) continue
+                val au = CueLogic.normalizeTitle(o.optString("author", ""))
+                if (a.isEmpty() != au.isEmpty()) continue
+                if (a.isNotEmpty() && a != au && !a.contains(au) && !au.contains(a)) continue
+                val id = o.optString("id", "")
+                if (id.isNotBlank()) return id
+            }
+            null
+        } catch (_: Throwable) { null }
     }
 
     private fun startManualShare(vid: String) {
