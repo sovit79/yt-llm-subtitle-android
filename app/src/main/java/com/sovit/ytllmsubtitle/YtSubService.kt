@@ -83,6 +83,7 @@ class YtSubService : Service() {
         overlay.enabled = settings.overlayOn
         overlay.setFontSize(settings.fontSize)
         overlay.setAppearance(settings.bgOpacity, settings.textColor)
+        overlay.setSubtitleLayout(settings.subtitleWidthPct, settings.maxCharsPerLine)
         createChannel()
         startForeground(NOTIF_ID, buildNotification(I18n.t("유튜브를 열고 영상을 재생하세요")))
         overlay.attach()
@@ -121,6 +122,7 @@ class YtSubService : Service() {
         overlay.enabled = settings.overlayOn
         overlay.setFontSize(settings.fontSize)
         overlay.setAppearance(settings.bgOpacity, settings.textColor)
+        overlay.setSubtitleLayout(settings.subtitleWidthPct, settings.maxCharsPerLine)
         overlay.setPosition(settings.ovXFrac, settings.ovYFrac, settings.ovYFracP)
         lastOverlayKey.set(0)
         // cache key relevant settings changed → re-analyze current video.
@@ -408,18 +410,20 @@ class YtSubService : Service() {
         // 1) video id hint from media metadata
         if (hintId != null) {
             val wi = YoutubeClient.fetchWatchInfo(hintId)
-            if (wi != null && (titleOk(wi) || durOk(wi))) { vid = hintId; info = wi }
+            if (wi != null && (titleOk(wi) || durOk(wi) || authorOk(wi))) { vid = hintId; info = wi }
         }
         // 2) remembered mapping (localized title -> video id) from earlier manual shares
         if (vid.isEmpty()) {
             val remembered = loadTitleMap()[CueLogic.normalizeTitle(title)]
             if (remembered != null) {
                 val wi = YoutubeClient.fetchWatchInfo(remembered)
-                if (wi != null && (titleOk(wi) || durOk(wi))) { vid = remembered; info = wi }
+                if (wi != null && (titleOk(wi) || durOk(wi) || authorOk(wi))) { vid = remembered; info = wi }
             }
         }
         // 2b) localized MediaSession titles are not searchable — match a previously resolved video by
-        // exact duration + channel name instead.
+        // exact duration + channel name instead. MediaSession DURATION on some videos is wrong
+        // (T227: 1672s vs real 8532s); when it mismatches nothing, keep the last resolved video
+        // whose channel matches (hint/title_map above already covered exact mappings).
         if (vid.isEmpty() && durationMs > 0) {
             val byDur = findVidByDuration(durationMs, artist)
             if (byDur != null) {
@@ -427,6 +431,20 @@ class YtSubService : Service() {
                 if (wi != null && durOk(wi)) {
                     vid = byDur; info = wi
                     Log.i(TAG, "duration+channel pick=$vid dur=${durOk(wi)}")
+                }
+            }
+        }
+        // 2c) T255: if nothing matched yet, fall back to the session-hint / title_map
+        // id with only a sanity check (must fetch a WatchInfo). A title_map entry was
+        // resolved earlier (e.g. by manual share); trusting it recovers QUICK_START
+        // re-analysis without requiring the unreliable MediaSession duration/title.
+        if (vid.isEmpty()) {
+            val fallbackId = sessionHintId ?: hintId ?: loadTitleMap()[CueLogic.normalizeTitle(title)]
+            if (fallbackId != null) {
+                val wi = YoutubeClient.fetchWatchInfo(fallbackId)
+                if (wi != null) {
+                    vid = fallbackId; info = wi
+                    Log.i(TAG, "hint/title_map fallback pick=$vid (durOk=${durOk(wi)} titleOk=${titleOk(wi)} authorOk=${authorOk(wi)})")
                 }
             }
         }

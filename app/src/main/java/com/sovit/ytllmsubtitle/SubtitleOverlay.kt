@@ -58,6 +58,8 @@ class SubtitleOverlay(
     private var attached = false
     private var fontSp = 22
     private var lastText = ""
+    private var subtitleWidthPct: Int = 92
+    private var maxCharsPerLine: Int = 48
     private var bgAlpha: Int = 0xA6
     private var textColor: Int = Color.WHITE
     var enabled: Boolean = true
@@ -82,7 +84,7 @@ class SubtitleOverlay(
                 val hp = dp(12); val vp = dp(7)
                 setPadding(hp, vp, hp, vp)
                 gravity = Gravity.CENTER
-                maxWidth = (sw * 0.94).toInt()
+                maxWidth = (sw * subtitleWidthPct / 100).toInt() + dp(24)
             }
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -239,9 +241,9 @@ class SubtitleOverlay(
             val lp = rootLp ?: return@post
             try {
                 val land = w > h
-                tv.maxWidth = (w * 0.94).toInt()
+                tv.maxWidth = (w * subtitleWidthPct / 100).toInt() + dp(24)
                 if (land) {
-                    lp.width = (w * 0.92).toInt()
+                    lp.width = (w * subtitleWidthPct / 100).toInt()
                     lp.x = 0
                     lp.y = (h * yFrac).toInt()
                 } else {
@@ -321,6 +323,17 @@ class SubtitleOverlay(
         fontSp = sp.coerceIn(12, 56)
     }
 
+    /** Overlay display width in percent of screen (50..100) and per-line char budget. */
+    fun setSubtitleLayout(widthPct: Int, maxChars: Int) {
+        val w = widthPct.coerceIn(50, 100)
+        val c = maxChars.coerceIn(20, 120)
+        if (w == subtitleWidthPct && c == maxCharsPerLine) return
+        subtitleWidthPct = w
+        maxCharsPerLine = c
+        lastText = ""
+        relayout()
+    }
+
     /** Overlay colors: [bgOpacityPercent] 0..100 black background opacity, [colorHex] RRGGBB text color. */
     fun setAppearance(bgOpacityPercent: Int, colorHex: String) {
         val a = (bgOpacityPercent.coerceIn(0, 100) * 255 / 100)
@@ -346,29 +359,54 @@ class SubtitleOverlay(
 
     private fun applyText(orig: String, trans: String, mode: String) {
         val tv = root ?: return
+        val wrapped = wrapForDisplay(orig, trans, mode)
         val showOrig = mode != "translated"
-        val showTrans = mode != "original" && trans.isNotEmpty()
+        val showTrans = mode != "original" && wrapped.first.isNotEmpty()
         if (!showOrig && !showTrans) { tv.text = ""; tv.visibility = View.GONE; return }
         tv.visibility = if (enabled) View.VISIBLE else View.GONE
-        val sb = StringBuilder()
-        val sp = SpannableString(
-            when {
-                showOrig && (trans.isEmpty() || mode == "original") -> orig
-                showOrig && showTrans -> "$orig\n$trans"
-                else -> trans.ifEmpty { orig }
-            }
-        )
-        if (showOrig && showTrans) {
-            // translation line slightly larger/brighter than original
-            val nl = sb.toString()
-            val idx = sp.toString().indexOf('\n')
-            if (idx >= 0) {
-                sp.setSpan(RelativeSizeSpan(fontSpRatioOrig()), 0, idx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sp.setSpan(ForegroundColorSpan(Color.argb(0xCC, Color.red(textColor), Color.green(textColor), Color.blue(textColor))), 0, idx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
+        val sepIdx = wrapped.second
+        val text = wrapped.third
+        val sp = SpannableString(text)
+        if (showOrig && showTrans && sepIdx >= 0) {
+            sp.setSpan(RelativeSizeSpan(fontSpRatioOrig()), 0, sepIdx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sp.setSpan(ForegroundColorSpan(Color.argb(0xCC, Color.red(textColor), Color.green(textColor), Color.blue(textColor))), 0, sepIdx, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSp.toFloat())
         tv.text = sp
+    }
+
+    /** Wrap long cue text to maxCharsPerLine columns (extension v1.9.6: 48 default),
+     *  by sentence then by length, without touching text content. */
+    private fun wrapForDisplay(orig: String, trans: String, mode: String): Triple<String, Int, String> {
+        fun wrapLine(s: String): String {
+            if (s.length <= maxCharsPerLine) return s
+            val out = StringBuilder()
+            var rest = s.trim()
+            var first = true
+            while (rest.isNotEmpty()) {
+                if (!first) out.append("\n")
+                first = false
+                if (rest.length <= maxCharsPerLine) { out.append(rest); break }
+                var cut = rest.lastIndexOf(' ', maxCharsPerLine)
+                if (cut < maxCharsPerLine * 0.4) cut = maxCharsPerLine
+                if (cut <= 0) cut = maxCharsPerLine
+                out.append(rest.substring(0, cut).trim())
+                rest = rest.substring(cut).trim()
+            }
+            return out.toString()
+        }
+        val showOrig = mode != "translated"
+        val showTrans = mode != "original" && trans.isNotEmpty()
+        val pick = when {
+            showOrig && (trans.isEmpty() || mode == "original") -> wrapLine(orig) to -1
+            showOrig && showTrans -> {
+                val o = wrapLine(orig)
+                val t = wrapLine(trans)
+                (o + "\n" + t) to o.length
+            }
+            else -> (if (trans.isNotEmpty()) wrapLine(trans) else wrapLine(orig)) to -1
+        }
+        return Triple(pick.first, pick.second, pick.first)
     }
 
     private fun fontSpRatioOrig(): Float = 0.82f

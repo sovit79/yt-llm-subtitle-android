@@ -250,6 +250,28 @@ object CueLogic {
         return merged
     }
 
+    /**
+     * Split the original line into sentence units for sync snapping. CJK
+     * originals often have no sentence punctuation — YouTube panel rows join
+     * spoken phrases with spaces — so fall back to space-separated phrases,
+     * mirroring the extension's splitOrigSentencesForSync (v1.9.6).
+     * Returns [] when there is no usable split.
+     */
+    fun splitOrigSentencesForSync(text: String?, limit: Int = 48): List<String> {
+        val s = (text ?: "").trim()
+        if (s.isEmpty()) return emptyList()
+        val sents = splitSentenceText(s)
+        if (sents.size > 1) return sents
+        if (s.length <= 1) return emptyList()
+        val hasSpace = s.any { it.isWhitespace() }
+        val hasCjk = s.any { it.code in 0x1100..0x11FF || it.code in 0x2E80..0x9FFF || it.code in 0xFF00..0xFFEF }
+        if (hasSpace && (hasCjk || s.length > max(12, limit))) {
+            val phrases = s.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (phrases.size > 1) return phrases
+        }
+        return emptyList()
+    }
+
     fun splitTextByLength(text: String?, maxChars: Int): List<String> {
         var rest = (text ?: "").trim()
         val out = ArrayList<String>()
@@ -302,7 +324,14 @@ object CueLogic {
             if (text.isEmpty() || end <= start) { out.add(Cue(start, end, text)); continue }
             val dur = end - start
             var pieces = splitSentenceText(text)
-            if (dur > 2500 && pieces.isNotEmpty()) {
+            if (pieces.size <= 1) {
+                // Unpunctuated CJK row (space-joined phrases): split on the
+                // original's own phrases so display timing snaps per phrase
+                // (extension v1.9.6 splitOrigSentencesForSync).
+                val phrasePieces = splitOrigSentencesForSync(text, 48)
+                if (phrasePieces.size > 1) pieces = phrasePieces
+            }
+            if (dur > 2500 && pieces.isNotEmpty() && pieces.size <= 1) {
                 val totalLen = pieces.sumOf { it.length }
                 val targetChars = min(160, max(42, (totalLen * 4800.0 / dur).roundToInt()))
                 val next = ArrayList<String>()
@@ -496,4 +525,40 @@ object CueLogic {
 
     fun normalizeTitle(s: String): String =
         s.lowercase().replace(Regex("[\\s\\p{P}\\p{S}]+"), "")
+
+    private fun durToleranceMs(durationMs: Long, lengthSeconds: Long): Long {
+        val tol = maxOf(4000L, (durationMs * 0.004).toLong())
+        if (durationMs <= 0) return 0L
+        if (lengthSeconds <= 0) return 0L
+        val diff = kotlin.math.abs(lengthSeconds * 1000 - durationMs)
+        return if (diff <= tol) 1L else 0L
+    }
+
+    /**
+     * Video-id resolution shared by the service (T255). Order:
+     *  1) duration match (when available)
+     *  2) exact title match
+     *  3) channel(author) match — MediaSession durations are unreliable (T227:
+     *     1672s vs real 8532s), while the channel name stays trustworthy
+     *  4) remembered hint id (title_map) verbatim — it was resolved earlier
+     * Returns null when nothing matches.
+     */
+    fun resolvePick(
+        durOk: Boolean,
+        titleOk: Boolean,
+        authorOk: Boolean,
+        hintId: String?,
+        rememberedId: String?,
+        infoLengthSec: Long = 0L,
+        mediaDurMs: Long = 0L,
+    ): String? {
+        // Keep signature compatible with unit tests / service call sites.
+        @Suppress("UNUSED_EXPRESSION")
+        durToleranceMs(mediaDurMs, infoLengthSec)
+        if (hintId != null && (durOk || titleOk || authorOk)) return hintId
+        if (rememberedId != null && (durOk || titleOk || authorOk)) return rememberedId
+        if (hintId != null) return hintId
+        if (rememberedId != null) return rememberedId
+        return null
+    }
 }

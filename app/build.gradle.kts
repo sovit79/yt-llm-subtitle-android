@@ -15,8 +15,8 @@ android {
         applicationId = "com.sovit.ytllmsubtitle"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
     }
 
     buildFeatures {
@@ -75,4 +75,5 @@ dependencies {
     implementation("com.android.billingclient:billing-ktx:8.3.0")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.fragment:fragment-ktx:1.8.6")
+    testImplementation("junit:junit:4.13.2")
 }

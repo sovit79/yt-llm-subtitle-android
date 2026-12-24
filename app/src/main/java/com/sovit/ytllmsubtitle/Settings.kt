@@ -19,6 +19,8 @@ data class SubSettings(
     var textColor: String = "FFFFFF",
     var overlayOn: Boolean = true,
     var preciseSync: Boolean = true,
+    var subtitleWidthPct: Int = 92,
+    var maxCharsPerLine: Int = 48,
     var ovXFrac: Float = 0f,
     var ovYFrac: Float = 0.12f,   // landscape / fullscreen (from bottom)
     var ovYFracP: Float = 0.72f,  // portrait watch page (from bottom)
@@ -78,6 +80,8 @@ object SettingsStore {
                 textColor = o.optString("textColor", d.textColor),
                 overlayOn = o.optBoolean("overlayOn", d.overlayOn),
                 preciseSync = o.optBoolean("preciseSync", d.preciseSync),
+                subtitleWidthPct = o.optInt("subtitleWidthPct", d.subtitleWidthPct),
+                maxCharsPerLine = o.optInt("maxCharsPerLine", d.maxCharsPerLine),
                 ovXFrac = o.optDouble("ovXFrac", d.ovXFrac.toDouble()).toFloat(),
                 ovYFrac = o.optDouble("ovYFrac", d.ovYFrac.toDouble()).toFloat(),
                 ovYFracP = o.optDouble("ovYFracP", d.ovYFracP.toDouble()).toFloat(),
@@ -107,6 +111,8 @@ object SettingsStore {
         o.put("textColor", s.textColor)
         o.put("overlayOn", s.overlayOn)
         o.put("preciseSync", s.preciseSync)
+        o.put("subtitleWidthPct", s.subtitleWidthPct)
+        o.put("maxCharsPerLine", s.maxCharsPerLine)
         o.put("ovXFrac", s.ovXFrac.toDouble())
         o.put("ovYFrac", s.ovYFrac.toDouble())
         o.put("ovYFracP", s.ovYFracP.toDouble())

@@ -713,6 +713,12 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
                 }
             }
             Spacer(Modifier.height(6.dp))
+            ValueSlider(I18n.t("자막 최대 너비"), "${settings.subtitleWidthPct}%", settings.subtitleWidthPct.toFloat(), 50f..100f) {
+                save(settings.copy(subtitleWidthPct = it.toInt()))
+            }
+            ValueSlider(I18n.t("한 줄 최대 글자 수"), "${settings.maxCharsPerLine}자", settings.maxCharsPerLine.toFloat(), 20f..120f) {
+                save(settings.copy(maxCharsPerLine = it.toInt()))
+            }
             ValueSlider(I18n.t("싱크 조절"), "${settings.syncMs}ms", settings.syncMs.toFloat(), -5000f..5000f) {
                 save(settings.copy(syncMs = (it / 100).toLong() * 100))
             }
