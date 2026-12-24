@@ -6,6 +6,12 @@
 const H = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const j = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: H });
 const now = () => Date.now();
+// Every state transition stamps updatedAt through this one helper so paid /
+// refunded / canceled / patched orders all expose when they last changed.
+function touch(rec) {
+  rec.updatedAt = now();
+  return rec;
+}
 
 async function get(store, key) {
   const v = await store.state.storage.get(key);
@@ -143,7 +149,11 @@ const OPS = {
     for (const k of ["payappMulNo", "providerRef", "phoneTail"]) {
       if (patch[k] != null) rec[k] = String(patch[k]).slice(0, 80);
     }
-    rec.updatedAt = now();
+    if (patch.payurlIssuedAt != null) {
+      const issued = Math.floor(Number(patch.payurlIssuedAt));
+      if (Number.isFinite(issued) && issued > 0) rec.payurlIssuedAt = issued;
+    }
+    touch(rec);
     await put(store, key, rec);
     return { ok: true, order: rec };
   },
@@ -195,6 +205,7 @@ const OPS = {
     rec.paidAt = now();
     rec.providerRef = String(p.providerRef || "").slice(0, 80);
     rec.paidAmount = paid;
+    touch(rec);
     await put(store, key, rec);
     return { ok: true, already: false, created, order: rec, credits: lic.credits };
   },
@@ -209,6 +220,7 @@ const OPS = {
     if (rec.status !== "paid") {
       rec.status = "canceled";
       rec.canceledAt = now();
+      touch(rec);
       await put(store, key, rec);
       return { ok: true, canceled: true, order: rec };
     }
@@ -225,6 +237,7 @@ const OPS = {
     rec.refundedAt = now();
     rec.refundReason = String(p.reason || "").slice(0, 80);
     rec.clawedBack = claw;
+    touch(rec);
     await put(store, key, rec);
     return { ok: true, order: rec, clawedBack: claw, credits: lic ? lic.credits : 0 };
   },

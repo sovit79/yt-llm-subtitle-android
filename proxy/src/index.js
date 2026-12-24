@@ -399,6 +399,24 @@ export function sanitizeUtm(input) {
   return out;
 }
 
+// Coarse client class for order records. This is an auxiliary signal only:
+// User-Agent and fetch headers can be spoofed, so test-order decisions also
+// require behavioral rules in the snapshot aggregator.
+const UA_CURL_RE = /^(curl|wget|httpie|libwww-perl)\b/i;
+const UA_SCRIPT_RE = /^(python-requests|python-urllib|python\/|node-fetch|undici|axios|okhttp|go-http-client|java\/|postmanruntime|insomnia|node\/|bun\/|deno\/)/i;
+const UA_BROWSER_RE = /(mozilla\/\d|applewebkit\/|chrome\/\d|firefox\/\d|safari\/\d|edg\/\d)/i;
+export function classifyUa(req) {
+  const headers = req && req.headers;
+  const ua = String((headers && headers.get && headers.get("user-agent")) || "").trim();
+  if (!ua) return "unknown";
+  if (UA_CURL_RE.test(ua)) return "curl";
+  if (UA_SCRIPT_RE.test(ua)) return "script";
+  if (UA_BROWSER_RE.test(ua)) return "browser";
+  // Secondary hint only (still spoofable): browsers attach Fetch Metadata.
+  if (headers && headers.get && headers.get("sec-fetch-mode")) return "browser";
+  return "unknown";
+}
+
 async function handleCheckout(req, env) {
   const ip = clientIp(req);
   const url0 = new URL(req.url);
@@ -448,6 +466,7 @@ async function handleCheckout(req, env) {
     licenseHash,
     licenseEnc,
     utm: sanitizeUtm(body.utm),
+    uaClass: classifyUa(req),
   };
   if (provider === "payapp") order.phoneTail = phoneDigits.slice(-4);
   const created = await storeCall(env, "order_create", { order });
@@ -458,7 +477,8 @@ async function handleCheckout(req, env) {
     if (!pay.ok) {
       return json({ error: { message: T().payappFail } }, 502);
     }
-    if (pay.mulNo) await storeCall(env, "order_update", { id, patch: { payappMulNo: pay.mulNo } }).catch(() => {});
+    if (pay.mulNo) await storeCall(env, "order_update", { id, patch: { payappMulNo: pay.mulNo, payurlIssuedAt: Date.now() } }).catch(() => {});
+    else await storeCall(env, "order_update", { id, patch: { payurlIssuedAt: Date.now() } }).catch(() => {});
     return json({ orderId: id, payurl: pay.payurl });
   }
   return json({ orderId: id, payurl: paypalPayUrl(env, order) });

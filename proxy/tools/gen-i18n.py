@@ -18,6 +18,59 @@ LANGS = ["en","ja","zh-CN","zh-TW","es","pt","fr","de","it","nl","ru","uk","pl",
 # locale code -> MyMemory target code
 MM = {"zh-CN":"zh-CN","zh-TW":"zh-TW","pt":"pt-BR","no":"no","fil":"tl"}
 
+# Explicit localized method lists for the PayApp tab. These are hand-written
+# (not machine-translated) so stale cache entries can never resurrect a payment
+# method that PayApp does not offer.
+PAYAPP_TAB = {
+  "ko": "원화 — PayApp (신용/체크카드·휴대폰·계좌이체·스마일페이·애플페이)",
+  "en": "KRW — PayApp (card, mobile phone, bank transfer, Apple Pay, etc.)",
+  "ja": "ウォン — PayApp（カード・携帯電話・銀行振込・Apple Pay など）",
+  "zh-CN": "韩元 — PayApp（银行卡、手机、银行转账、Apple Pay 等）",
+  "zh-TW": "韓元 — PayApp（信用卡、手機、銀行轉帳、Apple Pay 等）",
+  "es": "KRW — PayApp (tarjeta, teléfono móvil, transferencia bancaria, Apple Pay, etc.)",
+  "pt": "KRW — PayApp (cartão, celular, transferência bancária, Apple Pay, etc.)",
+  "fr": "KRW — PayApp (carte, téléphone portable, virement bancaire, Apple Pay, etc.)",
+  "de": "KRW — PayApp (Karte, Mobiltelefon, Banküberweisung, Apple Pay usw.)",
+  "it": "KRW — PayApp (carta, telefono cellulare, bonifico bancario, Apple Pay, ecc.)",
+  "nl": "KRW — PayApp (kaart, mobiele telefoon, bankoverschrijving, Apple Pay, enz.)",
+  "ru": "KRW — PayApp (карта, мобильный телефон, банковский перевод, Apple Pay и т. д.)",
+  "uk": "KRW — PayApp (картка, мобільний телефон, банківський переказ, Apple Pay тощо)",
+  "pl": "KRW — PayApp (karta, telefon komórkowy, przelew bankowy, Apple Pay itp.)",
+  "tr": "KRW — PayApp (kart, cep telefonu, banka havalesi, Apple Pay vb.)",
+  "ar": "KRW — PayApp (بطاقة، هاتف محمول، تحويل بنكي، Apple Pay، إلخ)",
+  "hi": "KRW — PayApp (कार्ड, मोबाइल फ़ोन, बैंक ट्रांसफ़र, Apple Pay, आदि)",
+  "id": "KRW — PayApp (Kartu, Ponsel, Transfer Bank, Apple Pay, dll.)",
+  "vi": "KRW — PayApp (thẻ, điện thoại di động, chuyển khoản ngân hàng, Apple Pay, v.v.)",
+  "th": "KRW — PayApp (บัตร, โทรศัพท์มือถือ, โอนผ่านธนาคาร, Apple Pay ฯลฯ)",
+  "sv": "KRW — PayApp (kort, mobiltelefon, banköverföring, Apple Pay etc.)",
+  "da": "KRW — PayApp (kort, mobiltelefon, bankoverførsel, Apple Pay osv.)",
+  "fi": "KRW — PayApp (kortti, matkapuhelin, pankkisiirto, Apple Pay jne.)",
+  "no": "KRW — PayApp (kort, mobiltelefon, bankoverføring, Apple Pay osv.)",
+  "cs": "KRW — PayApp (karta, mobilní telefon, bankovní převod, Apple Pay atd.)",
+  "el": "KRW — PayApp (κάρτα, κινητό τηλέφωνο, τραπεζική μεταφορά, Apple Pay κ.λπ.)",
+  "he": "KRW — PayApp (כרטיס אשראי, טלפון נייד, העברה בנקאית, Apple Pay וכו')",
+  "ro": "KRW — PayApp (card, telefon mobil, transfer bancar, Apple Pay etc.)",
+  "hu": "KRW — PayApp (kártya, mobiltelefon, banki átutalás, Apple Pay stb.)",
+  "ms": "KRW — PayApp (Kad, Telefon bimbit, Pindahan Bank, Apple Pay, dll.)",
+  "bn": "KRW — PayApp (কার্ড, মোবাইল ফোন, ব্যাংক ট্রান্সফার, Apple Pay ইত্যাদি)",
+  "fa": "KRW — PayApp (کارت، تلفن همراه، انتقال بانکی، Apple Pay و غیره)",
+  "sk": "KRW — PayApp (karta, mobilný telefón, bankový prevod, Apple Pay atď.)",
+  "bg": "KRW — PayApp (карта, мобилен телефон, банков превод, Apple Pay и др.)",
+  "hr": "KRW — PayApp (kartica, mobilni telefon, bankovni prijenos, Apple Pay itd.)",
+  "sr": "KRW — PayApp (картица, мобилни телефон, банковни пренос, Apple Pay итд.)",
+  "lt": "KRW — PayApp (kortelė, mobilusis telefonas, banko pavedimas, Apple Pay ir kt.)",
+  "lv": "KRW — PayApp (karte, mobilais tālrunis, bankas pārskaitījums, Apple Pay utt.)",
+  "et": "KRW — PayApp (kaart, mobiiltelefon, pangaulekanne, Apple Pay jne.)",
+  "ca": "KRW — PayApp (targeta, telèfon mòbil, transferència bancària, Apple Pay, etc.)",
+  "ta": "KRW — PayApp (அட்டை, மொபைல் போன், வங்கி பணப்பரிமாற்றம், Apple Pay போன்றவை)",
+  "te": "KRW — PayApp (కార్డ్, మొబైల్ ఫోన్, బ్యాంక్ బదిలీ, Apple Pay మొదలైనవి)",
+  "ur": "KRW — PayApp (کارڈ، موبائل فون، بینک ٹرانسفر، Apple Pay وغیرہ)",
+  "sw": "KRW — PayApp (kadi, simu ya mkononi, uhamisho wa benki, Apple Pay, n.k.)",
+  "af": "KRW — PayApp (kaart, selfoon, bankoorhandiging, Apple Pay, ens.)",
+  "fil": "KRW — PayApp (card, mobile phone, bank transfer, Apple Pay, atbp.)",
+  "kk": "KRW — PayApp (карта, ұялы телефон, банк аударымы, Apple Pay және т.б.)",
+}
+
 SRC = {
   "licenseKey":"라이선스 키",
   "copyKey":"키 복사",
@@ -27,7 +80,7 @@ SRC = {
   "step3":"API 키 칸에 위 키를 붙여넣고 {run}을 누릅니다.",
   "chooseAmount":"충전 금액 선택",
   "planSub":"결제 후 크레딧 즉시 지급 · 사용 전 크레딧 환불 문의",
-  "payappTab":"원화 — PayApp (카드·카카오페이·휴대폰 등)",
+  "payappTab":"원화 — PayApp (신용/체크카드·휴대폰·계좌이체·스마일페이·애플페이)",
   "credits":"크레딧",
   "bonus":"보너스",
   "phoneLabel":"휴대폰 번호 (PayApp 결제 요청에 필요, 숫자만)",
@@ -238,6 +291,7 @@ def main():
         for k in SRC:
             v = tr.get(k) or SRC[k]
             d[k] = v
+        d["payappTab"] = PAYAPP_TAB[lang]
         d["extName"] = extName
         d["serverName"] = serverName
         d["runBtn"] = runBtn
