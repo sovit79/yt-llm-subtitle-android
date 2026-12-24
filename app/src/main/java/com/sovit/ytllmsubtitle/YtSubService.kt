@@ -244,10 +244,30 @@ class YtSubService : Service() {
                         sessionExists = true
                         val ps = ctrl.playbackState
                         if (ps != null) {
-                            sessionPlaying = ps.state == PlaybackState.STATE_PLAYING
-                            sessionPosMs = maxOf(0L, ps.position)
-                            sessionPosUpdated = ps.lastPositionUpdateTime
-                            sessionSpeed = if (ps.playbackSpeed > 0f) ps.playbackSpeed else 1f
+                            val playing = ps.state == PlaybackState.STATE_PLAYING
+                            val speed = (if (ps.playbackSpeed > 0f) ps.playbackSpeed else 1f)
+                            val newPos = maxOf(0L, ps.position)
+                            val newUpd = ps.lastPositionUpdateTime
+                            // Re-anchor on EVERY poll (up to 700ms freshness): YouTube's
+                            // MediaSession position/update-time can go stale for tens of
+                            // seconds while playback continues (fold7 measured +112s age,
+                            // position frozen). Extrapolating from a stale snapshot then
+                            // runs ahead of the spoken line — the 1s-late symptom.
+                            // Extrapolation stays correct between polls, and periodic
+                            // re-anchoring keeps the error bounded to the poll interval.
+                            sessionPlaying = playing
+                            sessionPosMs = newPos
+                            sessionPosUpdated = newUpd
+                            sessionSpeed = speed
+                            if (playing) {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - newUpd > 5000L) {
+                                    // Snapshot is old but playback claims PLAYING: treat the
+                                    // snapshot as taken NOW (bounded jitter <= poll interval).
+                                    sessionPosUpdated = now
+                                    Log.i(TAG, "stale media pos reanchored: pos=$newPos age=${now - newUpd}ms")
+                                }
+                            }
                         }
                         val md = ctrl.metadata
                         val t = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
