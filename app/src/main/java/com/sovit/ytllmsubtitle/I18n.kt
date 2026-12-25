@@ -258,5 +258,15 @@ object I18n {
         "요청이 많아 제한됐습니다. 잠시 후 다시 시도하세요." to "Rate limited. Please try again later.",
         "LLM 요청 실패" to "LLM request failed",
         "파싱 실패" to "Parse failed",
+        // rating flow
+        "AI 자막 리번역 어떠셨나요?" to "How is AI Subtitle Translator working for you?",
+        "★ 별점 주기" to "★ Rate this app",
+        "별점 보내기" to "Send rating",
+        "나중에" to "Later",
+        "고쳐줬으면 하는 점을 알려주세요" to "Tell us what to fix",
+        "{n}★로 평가해 주셨네요. 아쉬운 점을 알려주세요. 메일 앱에서 작성 화면이 열리고, 거기서 보내기 전까지 전송되지 않습니다." to "You rated {n}★. What should we improve? Your note opens in your mail app — nothing is sent until you tap Send there.",
+        "예: 자막이 늦게 나와요 / 번역이 어색해요…" to "e.g. Subtitles are late / translation sounds awkward…",
+        "메일 앱으로 쓰기" to "Write in mail app",
+        "취소" to "Cancel",
     )
 }

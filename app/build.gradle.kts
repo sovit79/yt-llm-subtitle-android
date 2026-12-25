@@ -15,8 +15,8 @@ android {
         applicationId = "com.sovit.ytllmsubtitle"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
     }
 
     buildFeatures {
@@ -73,6 +73,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.android.billingclient:billing-ktx:8.3.0")
+    // Play In-App Review (별점 흐름, 2.0.2 = VidWall/택시 핀 버전과 동일)
+    implementation("com.google.android.play:review-ktx:2.0.2")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.fragment:fragment-ktx:1.8.6")
     testImplementation("junit:junit:4.13.2")

@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        RatingState.onLaunch(applicationContext)
         Billing.activeHolder = applicationContext
         setContent { AppTheme { MainScreen() } }
     }
@@ -218,12 +219,22 @@ fun MainScreen() {
     var tab by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(YtSubService.instance != null) }
     var status by remember { mutableStateOf(SettingsStore.getStatus(ctx)) }
+    // 별점 흐름: 자동 팝업(실행 3회+) 또는 설정 탭 수동 버튼으로 연다.
+    var rateDialog by remember { mutableStateOf(RatingState.shouldPrompt(ctx)) }
+    var feedbackStars by remember { mutableStateOf<Int?>(null) }
+    fun onRateStars(stars: Int) {
+        RatingState.markRated(ctx, stars)
+        RatingState.markAsked(ctx)
+        rateDialog = false
+        if (stars >= 4) activity?.let { requestPlayReview(it) } else feedbackStars = stars
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
             tick++
             running = YtSubService.instance != null
             status = SettingsStore.getStatus(ctx)
+            if (!rateDialog && RatingState.shouldPrompt(ctx)) rateDialog = true
             delay(1200)
         }
     }
@@ -301,9 +312,26 @@ fun MainScreen() {
                     openSettings = { tab = 1 },
                 )
             } else {
-                SettingsTab(ctx = ctx, settings = settings, save = { save(it) }, running = running, onStop = { YtSubService.stop(ctx) })
+                SettingsTab(ctx = ctx, settings = settings, save = { save(it) }, running = running, onStop = { YtSubService.stop(ctx) }, onRate = { rateDialog = true })
             }
         }
+    }
+    if (rateDialog) {
+        RatingStarsDialog(
+            onDismiss = { RatingState.markAsked(ctx); rateDialog = false },
+            onSubmit = { onRateStars(it) },
+        )
+    }
+    feedbackStars?.let { stars ->
+        RatingFeedbackDialog(
+            stars = stars,
+            onDismiss = { feedbackStars = null },
+            onSend = { text ->
+                RatingState.saveFeedback(ctx, stars, text)
+                sendFeedbackMail(ctx, stars, text)
+                feedbackStars = null
+            },
+        )
     }
 }
 
@@ -648,7 +676,7 @@ private fun SetupRow(num: Int, title: String, desc: String, ok: Boolean, onClick
 }
 
 @Composable
-private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings) -> Unit, running: Boolean, onStop: () -> Unit) {
+private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings) -> Unit, running: Boolean, onStop: () -> Unit, onRate: () -> Unit = {}) {
     val activity = ctx as? ComponentActivity
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(10.dp))
@@ -804,6 +832,8 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             InfoLine(I18n.t("버전"), BuildConfig.VERSION_NAME)
             InfoLine(I18n.t("만든 사람"), "sovit79 · sovit79@gmail.com")
             InfoLine(I18n.t("문의/버그"), "sovit79@gmail.com")
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onRate, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text(I18n.t("★ 별점 주기")) }
             Spacer(Modifier.height(6.dp))
             if (running) {
                 OutlinedButton(onClick = onStop, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text(I18n.t("자막 서비스 끄기")) }
