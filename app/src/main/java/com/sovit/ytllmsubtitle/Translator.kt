@@ -80,6 +80,62 @@ object TranslationStore {
     }
 }
 
+/** Cross-video sentence cache: same source line + target lang + model is
+ *  never sent to the LLM twice (saves API cost on repeated intros/outros). */
+object SentenceStore {
+    private const val MAX_ENTRIES = 4000
+    private fun file(ctx: Context): File = File(ctx.filesDir, "ytcache").let {
+        it.mkdirs(); File(it, "sentences.json")
+    }
+    private var cache: MutableMap<String, String>? = null
+
+    private fun key(text: String, targetLang: String, model: String): String {
+        val norm = text.trim().replace(Regex("\\s+"), " ")
+        return "$targetLang|$model|$norm"
+    }
+
+    private fun load(ctx: Context): MutableMap<String, String> {
+        cache?.let { return it }
+        val m = LinkedHashMap<String, String>()
+        try {
+            val f = file(ctx)
+            if (f.exists()) {
+                val o = JSONObject(f.readText())
+                for (k in o.keys()) m[k] = o.optString(k, "")
+            }
+        } catch (_: Throwable) { }
+        cache = m
+        return m
+    }
+
+    fun get(ctx: Context, text: String, targetLang: String, model: String): String? {
+        val v = load(ctx)[key(text, targetLang, model)]
+        return if (v.isNullOrBlank()) null else v
+    }
+
+    fun put(ctx: Context, text: String, targetLang: String, model: String, translated: String) {
+        if (translated.isBlank()) return
+        val m = load(ctx)
+        m[key(text, targetLang, model)] = translated
+        // trim oldest when over the cap
+        while (m.size > MAX_ENTRIES) {
+            val it = m.keys.iterator()
+            if (!it.hasNext()) break
+            it.next(); it.remove()
+        }
+        try {
+            val o = JSONObject()
+            for ((k, v) in m) o.put(k, v)
+            file(ctx).writeText(o.toString())
+        } catch (_: Throwable) { }
+    }
+
+    fun clear(ctx: Context) {
+        cache = null
+        try { file(ctx).delete() } catch (_: Throwable) { }
+    }
+}
+
 class Translator(private val ctx: Context) {
     private val noReasoning = AtomicBoolean(false)
 
@@ -172,6 +228,14 @@ class Translator(private val ctx: Context) {
     ): List<String> = coroutineScope {
         val n = cues.size
         val translations = MutableList(n) { i -> initial.getOrElse(i) { "" } }
+        // Cross-video sentence cache: fill known lines first (no LLM call).
+        val effModel = s.effective().model
+        val effTarget = CueLogic.resolveLang(s.targetLang)
+        for (i in 0 until n) {
+            if (translations[i].isEmpty()) {
+                SentenceStore.get(ctx, cues[i].text, effTarget, effModel)?.let { translations[i] = it }
+            }
+        }
         val pending = (0 until n).filter { translations[it].isEmpty() }
         if (pending.isEmpty()) {
             onProgress(n, 0, 0)
@@ -216,8 +280,14 @@ class Translator(private val ctx: Context) {
                                 val (map2, err2) = CueLogic.parseLLMResponse(reply2, indices)
                                 if (map2 == null) { errors.add(err2 ?: err ?: I18n.t("파싱 실패")); continue }
                                 synchronized(translations) { for ((k, v) in map2) translations[k] = v }
+                                for ((k, v) in map2) {
+                                    SentenceStore.put(ctx, cues[k].text, effTarget, effModel, v)
+                                }
                             } else {
                                 synchronized(translations) { for ((k, v) in map) translations[k] = v }
+                                for ((k, v) in map) {
+                                    SentenceStore.put(ctx, cues[k].text, effTarget, effModel, v)
+                                }
                             }
                             doneChunks.incrementAndGet()
                             android.util.Log.i("Translator", "chunk ${indices.size} lines in ${android.os.SystemClock.elapsedRealtime() - t0}ms")

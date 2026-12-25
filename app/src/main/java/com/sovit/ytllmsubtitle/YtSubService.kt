@@ -783,6 +783,7 @@ class YtSubService : Service() {
         /** Settings → '캐시 삭제 후 재시작': wipe cached subtitles/translations + remembered video ids, then restart. */
         fun resetAndRestart(ctx: Context) {
             val removed = TranslationStore.clearAll(ctx)
+            SentenceStore.clear(ctx)
             ctx.getSharedPreferences("ytsub_prefs", Context.MODE_PRIVATE).edit()
                 .remove("title_map").remove("pending_video").remove("handled_share").apply()
             Log.i(TAG, "reset requested: cleared $removed cache files")
