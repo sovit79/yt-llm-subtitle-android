@@ -65,6 +65,7 @@ export function buyHtml(env, lang = "ko") {
     `<div class="price">${escapeHtml(p.label)}</div>` +
     `<div class="cr">${p.credits.toLocaleString("en-US")} ${escapeHtml(t.credits)}${p.provider === "paypal" ? " <small>USD</small>" : ""}</div>` +
     (p.bonus ? `<div class="bonus">${escapeHtml(t.bonus)} +${p.bonus}</div>` : "") +
+    (p.id === "k3000" ? `<div class="bonus">${escapeHtml(t.monthWorth)}</div>` : "") +
     `</button>`;
   const contactLink = `<a href="mailto:sovit79@gmail.com">sovit79@gmail.com</a>`;
   const footer1 = escapeHtml(t.footer1).replace(/sovit79@gmail\.com/g, contactLink);
@@ -87,7 +88,7 @@ export function buyHtml(env, lang = "ko") {
 <header>
   <div class="langbar"><select id="langSel" aria-label="Language">${localeOptions(lang)}</select></div>
   <h1>${escapeHtml(t.title)}</h1>
-  <p>${escapeHtml(t.sub)}</p>
+  <p>${escapeHtml(t.sub)} <b>${escapeHtml(t.priceHint)}</b>.</p>
 </header>
 
 <section class="card hide" id="orderCard" aria-live="polite">
@@ -220,6 +221,22 @@ export function buyJs(lang = "ko") {
   var payBtn = document.getElementById("payBtn");
   var phone = document.getElementById("phone");
 
+  // ---- pre-validation funnel counters (client-only; no order created, GET beacon only) ----
+  var EV_KEY = "yt_buy_ev";
+  function bump(ev) {
+    try {
+      var o = {};
+      try { o = JSON.parse(localStorage.getItem(EV_KEY) || "{}") || {}; } catch (_) { o = {}; }
+      o[ev] = (o[ev] || 0) + 1;
+      o.lastAt = Date.now();
+      localStorage.setItem(EV_KEY, JSON.stringify(o));
+    } catch (_) {}
+    try {
+      var evPlan = (selected && selected.plan) || "none";
+      fetch("/health?ev=" + encodeURIComponent(ev) + "&plan=" + encodeURIComponent(evPlan) + "&lang=" + encodeURIComponent(lang), { method: "GET", keepalive: true }).catch(function () {});
+    } catch (_) {}
+  }
+
   function text(el, s) { if (el) el.textContent = s; }
 
   var langSel = document.getElementById("langSel");
@@ -234,6 +251,7 @@ export function buyJs(lang = "ko") {
       selected = { plan: btn.getAttribute("data-plan"), provider: btn.getAttribute("data-provider") };
       document.querySelectorAll(".plan").forEach(function (b) { b.classList.remove("sel"); });
       btn.classList.add("sel");
+      bump("plan_select");
       payBtn.disabled = false;
       text(payMsg, "");
       if (selected.provider === "payapp" && phone) phone.focus();
@@ -241,11 +259,12 @@ export function buyJs(lang = "ko") {
   });
 
   if (payBtn) payBtn.addEventListener("click", async function () {
-    if (!selected) return;
+    if (!selected) { bump("pay_no_plan"); return; }
     var body = { plan: selected.plan, provider: selected.provider, lang: lang, utm: readUtm() };
     if (selected.provider === "payapp") {
       var digits = (phone && phone.value ? phone.value : "").replace(/\\D/g, "");
       if (!/^01[0-9]{8,9}$/.test(digits)) {
+        bump("phone_invalid");
         text(payMsg, I18N.phoneErr);
         payMsg.className = "msg err";
         return;
@@ -265,6 +284,7 @@ export function buyJs(lang = "ko") {
       if (!res.ok || !data.payurl) throw new Error((data.error && data.error.message) || I18N.startFail);
       location.href = data.payurl;
     } catch (e) {
+      bump("checkout_err");
       payBtn.disabled = false;
       payMsg.className = "msg err";
       text(payMsg, String((e && e.message) || e));

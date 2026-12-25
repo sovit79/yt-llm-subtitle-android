@@ -119,6 +119,17 @@ SRC = {
   "serverConfigErr":"서버 설정 오류",
 }
 
+# T266 live pricing copy (not machine-translated): ko/en match the served /buy
+# page verbatim; the other locales (never served by the legacy bundle) use the
+# neutral numeric hint. Keep in sync with src/buy.js priceHint/monthWorth usage.
+PRICE_HINT = {
+    "ko": "₩1,000 ≈ 100시간 · ₩3,000(3,200크레딧) ≈ 300시간",
+    "en": "₩1,000 ≈ 100 hours · ₩3,000 (3,200 credits) ≈ 300 hours (a month's worth)",
+}
+MONTH_WORTH = {"ko": "약 300시간", "en": "~300 hours"}
+DEFAULT_PRICE_HINT = "₩1,000 ≈ 100h · ₩3,000 (3,200 credits) ≈ 300h"
+DEFAULT_MONTH_WORTH = "~300h"
+
 EMAILS = ["sovit79@gmail.com", "hsstaple79@gmail.com"]
 
 def load_ext():
@@ -300,6 +311,8 @@ def main():
         d["footer1"] = footer1
         d["copied"] = copied
         d["copyLong"] = copyLong
+        d["priceHint"] = PRICE_HINT.get(lang, DEFAULT_PRICE_HINT)
+        d["monthWorth"] = MONTH_WORTH.get(lang, DEFAULT_MONTH_WORTH)
         final[lang] = d
         cache[lang] = dict(tr, _done=True)
         json.dump(cache, open(CACHE, "w", encoding="utf-8"), ensure_ascii=False)

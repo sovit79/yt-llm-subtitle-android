@@ -13,7 +13,7 @@ const REQUIRED = [
   "refundedSub", "waitMsg", "delayMsg", "orderNotFound", "keyFormatErr", "checkingBalance",
   "balanceErr", "balanceOk", "copied", "copyLong", "serverErr", "invalidRequest",
   "unknownPlan", "providerMismatch", "orderCreateFail", "payappFail", "badOrderId",
-  "needLicense", "licenseNotFound", "tooManyRequests", "serverConfigErr",
+  "needLicense", "licenseNotFound", "tooManyRequests", "serverConfigErr", "priceHint", "monthWorth",
 ];
 
 test("47 locales exist and every string is present", () => {
@@ -97,6 +97,19 @@ test("buyJs embeds locale strings without breaking the script", () => {
   assert.ok(js.includes("決済完了"));
   assert.ok(!js.includes("</script>"));
   assert.ok(js.includes('var lang = document.documentElement.getAttribute("lang")'));
+});
+
+test("T266 pricing wording is ported (₩1,000 ≈ 100h, ₩3,000 ≈ 300h) and no old 90h wording remains", () => {
+  const env = { PAYPAL_EMAIL: "hsstaple79@gmail.com" };
+  const ko = buyHtml(env, "ko");
+  const en = buyHtml(env, "en");
+  assert.ok(ko.includes("<b>₩1,000 ≈ 100시간 · ₩3,000(3,200크레딧) ≈ 300시간</b>."));
+  assert.ok(ko.includes('<div class="bonus">약 300시간</div>'));
+  assert.ok(en.includes("<b>₩1,000 ≈ 100 hours · ₩3,000 (3,200 credits) ≈ 300 hours (a month&#39;s worth)</b>."));
+  assert.ok(en.includes('<div class="bonus">~300 hours</div>'));
+  assert.ok(!ko.includes("90시간"));
+  assert.ok(!en.includes("90 hours"));
+  assert.ok(buyHtml(env, "ja").includes("₩1,000 ≈ 100h"));
 });
 
 test("format fills placeholders", () => {
