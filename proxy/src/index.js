@@ -279,7 +279,7 @@ async function handleChat(req, env) {
     licState = lic.state || "PLAY";
   }
 
-  if (!env.OPENCODE_API_KEY) return json({ error: { message: "서버 설정 오류" } }, 503);
+  if (!env.OPENCODE_API_KEY && !env.VERCEL_AI_GATEWAY_KEY) return json({ error: { message: "서버 설정 오류" } }, 503);
 
   const raw = await req.text();
   const maxChars = parseInt(env.MAX_BODY_CHARS || "120000", 10);
@@ -329,22 +329,50 @@ async function handleChat(req, env) {
   };
   if (body.reasoning_effort === "none") forward.reasoning_effort = "none";
 
-  let upstream;
-  try {
-    upstream = await fetch(env.OPENCODE_BASE || "https://opencode.ai/inference/go/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${env.OPENCODE_API_KEY}`,
-        "x-opencode-session": "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16),
-      },
-      body: JSON.stringify(forward),
-    });
-  } catch (_) {
-    await releaseLease();
-    return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
+  let upstream = null;
+  if (env.OPENCODE_API_KEY) {
+    try {
+      upstream = await fetch(env.OPENCODE_BASE || "https://opencode.ai/inference/go/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${env.OPENCODE_API_KEY}`,
+          "x-opencode-session": "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16),
+        },
+        body: JSON.stringify(forward),
+      });
+    } catch (_) {
+      await releaseLease();
+      return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
+    }
   }
   await releaseLease();
+
+  // Vercel AI Gateway 폴백 (대표 A 선택, 2026-12-27): OpenCode가 429/402(한도 소진)이면
+  // 같은 요청을 게이트웨이 모델 id로 한 번 더 보낸다. 그 외 오류는 기존 그대로.
+  const gatewayModel = env.VERCEL_FALLBACK_MODEL || "deepseek/deepseek-v4.1-flash";
+  let usedFallback = false;
+  if ((!upstream || upstream.status === 429 || upstream.status === 402) && env.VERCEL_AI_GATEWAY_KEY) {
+    const origStatus = upstream ? upstream.status : 0;
+    try {
+      const fb = await fetch(env.VERCEL_AI_GATEWAY_BASE || "https://ai-gateway.vercel.sh/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${env.VERCEL_AI_GATEWAY_KEY}`,
+        },
+        body: JSON.stringify({ ...forward, model: gatewayModel }),
+      });
+      if (fb.ok) {
+        upstream = fb;
+        usedFallback = true;
+      }
+      try {
+        console.log(JSON.stringify({ evt: "chat_fallback", from: "opencode", fromStatus: origStatus, status: fb.status, model: gatewayModel, h: licHash.slice(0, 8) }));
+      } catch (_) {}
+    } catch (_) { /* 폴백 실패 시 원래 upstream 응답/오류를 그대로 반환 */ }
+  }
+  if (!upstream) return json({ error: { message: "번역 서버 오류" } }, 502);
   const upstreamText = await upstream.text();
   if (!upstream.ok) {
     // Never leak provider error bodies / details to clients.
@@ -367,12 +395,12 @@ async function handleChat(req, env) {
     try {
       const ch = await storeCall(env, "license_charge", { hash: licHash, credits: charge, tokens: usageTokens });
       if (ch && ch.ok) creditsLeft = ch.credits;
-      console.log(JSON.stringify({ evt: "chat", lic: licState, model, status: 200, tokens: usageTokens, charge, left: creditsLeft, h: licHash.slice(0, 8) }));
+      console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens, charge, left: creditsLeft, h: licHash.slice(0, 8) }));
     } catch (_) {
       console.error("charge_failed", licHash.slice(0, 8));
     }
   } else {
-    try { console.log(JSON.stringify({ evt: "chat", lic: licState, model, status: 200, tokens: usageTokens })); } catch (_) {}
+    try { console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens })); } catch (_) {}
   }
 
   const headers = { ...JSON_HEADERS };
@@ -735,6 +763,7 @@ export default {
         return cors(json({
           ok: true,
           opencodeKeyConfigured: !!env.OPENCODE_API_KEY,
+          vercelKeyConfigured: !!env.VERCEL_AI_GATEWAY_KEY,
           playConfigured: !!env.GOOGLE_SERVICE_ACCOUNT_JSON,
           devTokenEnabled: env.ENABLE_DEV_TOKEN === "1",
           creditsConfigured: !!env.STORE && !!env.LICENSE_ENC_KEY,

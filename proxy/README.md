@@ -7,6 +7,7 @@ AI 자막 리번역 Android 앱이 쓰는 Cloudflare Worker입니다. 앱은 Ope
 | 이름 | 종류 | 설명 |
 |---|---|---|
 | `OPENCODE_API_KEY` | secret | OpenCode 추론 API 키 (서버에만 있음) |
+| `VERCEL_AI_GATEWAY_KEY` | secret | Vercel AI Gateway 폴백 키 (워커 전용, Hermes용 키와 별도). OpenCode가 429/402(한도 소진)일 때 `deepseek/deepseek-v4.1-flash` @ `https://ai-gateway.vercel.sh/v1/chat/completions`로 자동 폴백. 없으면 폴백 비활성(기존 동작). 선택 var: `VERCEL_AI_GATEWAY_BASE`, `VERCEL_FALLBACK_MODEL` |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | secret | Play Developer API 서비스 계정 JSON (구독 검증용) |
 | `DEV_TEST_TOKEN` | secret | (선택) 개발용 테스트 토큰. `ENABLE_DEV_TOKEN=0` 이면 무시 |
 | `PACKAGE_NAME` | var | `com.sovit.ytllmsubtitle` |
@@ -17,7 +18,7 @@ AI 자막 리번역 Android 앱이 쓰는 Cloudflare Worker입니다. 앱은 Ope
 
 ## 엔드포인트
 
-- `GET /health` → `{ok, opencodeKeyConfigured, playConfigured, devTokenEnabled}`
+- `GET /health` → `{ok, opencodeKeyConfigured, vercelKeyConfigured, playConfigured, devTokenEnabled, ...}`
 - `POST /api/license/activate` `{token}` → `{active, state, productId, expiresAt}` — Play `purchases.subscriptionsv2` 검증
 - `POST /v1/chat/completions` — `Authorization: Bearer <purchaseToken>`, 구독이 활성이면 OpenCode로 중계
 
@@ -28,6 +29,10 @@ cd proxy
 npx wrangler deploy
 npx wrangler secret put OPENCODE_API_KEY
 npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
+# Vercel AI Gateway 폴백(선택): 키 받으면 아래 1회 실행
+npx wrangler secret put VERCEL_AI_GATEWAY_KEY
+# 또는 테스트→시크릿→배포→/health 검증을 한 번에:
+#   VERCEL_AI_GATEWAY_KEY_FILE=/path/key.txt bash tools/deploy-vercel-fallback.sh
 ```
 
 Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 보기 / 주문 및 구독 관리" 권한을 주고, Google Cloud에서 `androidpublisher.googleapis.com`을 사용 설정해야 합니다.
