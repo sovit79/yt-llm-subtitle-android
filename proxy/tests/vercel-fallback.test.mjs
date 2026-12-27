@@ -145,3 +145,42 @@ test("health: vercelKeyConfigured 노출", async () => {
   const b = await noKey.json();
   assert.equal(b.vercelKeyConfigured, false);
 });
+
+test("fallback 성공 시 fallback_ping 기록 + /health fallbackCount 노출", async () => {
+  const ops = [];
+  const mem = new Map();
+  const jr = (o) => new Response(JSON.stringify(o), { headers: { "content-type": "application/json" } });
+  const env = makeEnv({
+    STORE: {
+      idFromName: () => "main",
+      get: () => ({
+        fetch: async (url, init) => {
+          const op = String(url).replace("https://store/", "");
+          const p = init && init.body ? JSON.parse(init.body) : {};
+          ops.push(op);
+          if (op === "fallback_ping") {
+            const cur = mem.get("fb:stat") || { count: 0 };
+            cur.count += 1;
+            cur.lastAt = 1700000000000;
+            cur.lastFromStatus = p.fromStatus;
+            mem.set("fb:stat", cur);
+            return jr({ ok: true, count: cur.count, stat: cur });
+          }
+          if (op === "fallback_stat") return jr({ ok: true, stat: mem.get("fb:stat") || null });
+          return jr({ ok: false });
+        },
+      }),
+    },
+  });
+  await withFetch(
+    async (url) => (String(url).startsWith("https://opencode.test") ? jsonRes(429, {}) : jsonRes(200, JSON.parse(okBody("x")))),
+    async () => {
+      const res = await worker.fetch(chatReq(), env);
+      assert.equal(res.status, 200);
+    }
+  );
+  assert.ok(ops.includes("fallback_ping"), "fallback_ping 호출");
+  const h = await (await worker.fetch(new Request("https://worker.test/health"), env)).json();
+  assert.equal(h.fallbackCount, 1);
+  assert.equal(h.fallbackLastFromStatus, 429);
+});

@@ -366,6 +366,9 @@ async function handleChat(req, env) {
       if (fb.ok) {
         upstream = fb;
         usedFallback = true;
+        try {
+          await storeCall(env, "fallback_ping", { fromStatus: origStatus, model: gatewayModel });
+        } catch (_) {}
       }
       try {
         console.log(JSON.stringify({ evt: "chat_fallback", from: "opencode", fromStatus: origStatus, status: fb.status, model: gatewayModel, h: licHash.slice(0, 8) }));
@@ -760,6 +763,11 @@ export default {
     if (req.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     try {
       if (url.pathname === "/health") {
+        let fbStat = null;
+        try {
+          const s = await storeCall(env, "fallback_stat", {});
+          fbStat = (s && s.stat) || null;
+        } catch (_) {}
         return cors(json({
           ok: true,
           opencodeKeyConfigured: !!env.OPENCODE_API_KEY,
@@ -770,6 +778,9 @@ export default {
           payappConfigured: !!(env.PAYAPP_USERID && env.PAYAPP_LINKKEY && env.PAYAPP_LINKVAL),
           paypalConfigured: !!env.PAYPAL_EMAIL,
           creditRatePer1kTokens: Number(env.CREDITS_PER_1K_TOKENS) || 5,
+          fallbackCount: (fbStat && fbStat.count) || 0,
+          fallbackLastAt: (fbStat && fbStat.lastAt) || 0,
+          fallbackLastFromStatus: (fbStat && fbStat.lastFromStatus) || 0,
         }));
       }
 

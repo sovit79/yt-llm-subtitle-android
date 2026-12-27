@@ -254,6 +254,20 @@ const OPS = {
     await put(store, key, rec);
     return { ok: rec.c <= limit, count: rec.c, limit };
   },
+  // ---- Vercel AI Gateway fallback telemetry (2026-12-27) ----------------
+  async fallback_ping(store, p) {
+    const rec = (await get(store, "fb:stat")) || { count: 0 };
+    rec.count = (rec.count || 0) + 1;
+    rec.lastAt = now();
+    rec.lastFromStatus = Number(p.fromStatus) || 0;
+    rec.lastModel = String(p.model || "").slice(0, 60);
+    await put(store, "fb:stat", rec);
+    return { ok: true, count: rec.count, stat: rec };
+  },
+
+  async fallback_stat(store) {
+    return { ok: true, stat: await get(store, "fb:stat") };
+  },
 };
 
 export class Store {
