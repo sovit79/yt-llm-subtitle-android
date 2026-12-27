@@ -39,7 +39,13 @@ npx wrangler deploy 2>&1 | tee /tmp/ytllm-wrangler-deploy.log | grep -E "Uploade
 VER="$(grep -o 'Current Version ID: .*' /tmp/ytllm-wrangler-deploy.log | awk '{print $4}' | tail -1)"
 
 echo "[4/4] live health"
-H="$(curl -fsS --max-time 20 "$WORKER_URL/health")"
+# 배포 직후 엣지 전파 전에는 구버전 응답이 오므로 최대 6회(5초 간격) 재시도.
+H=""
+for i in 1 2 3 4 5 6; do
+  H="$(curl -fsS --max-time 20 "$WORKER_URL/health" || true)"
+  if echo "$H" | grep -q '"ok":true' && echo "$H" | grep -q '"opencodeKeyConfigured":true' && echo "$H" | grep -q '"vercelKeyConfigured":true'; then break; fi
+  sleep 5
+done
 echo "$H"
 for k in ok opencodeKeyConfigured vercelKeyConfigured; do
   echo "$H" | grep -q "\"$k\":true" || { echo "FAIL health: $k != true" >&2; exit 3; }
