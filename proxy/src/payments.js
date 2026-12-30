@@ -35,6 +35,26 @@ export function resolvePlan(id) {
 
 export const GOODNAME = "AI 자막 리번역 크레딧";
 
+// --- contact email helpers -------------------------------------------------
+// Used to store the buyer's email with the order/license so the key can be
+// re-sent later when it is lost. Trimmed, lower-cased, length capped.
+export const EMAIL_RE = /^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
+
+export function normalizeEmail(value) {
+  const v = String(value == null ? "" : value).trim().toLowerCase();
+  if (!v || v.length > 254 || !EMAIL_RE.test(v)) return "";
+  return v;
+}
+
+export function maskEmail(value) {
+  const v = String(value == null ? "" : value).trim();
+  const at = v.indexOf("@");
+  if (at <= 0) return "";
+  const name = v.slice(0, at);
+  const head = name.slice(0, Math.min(2, name.length));
+  return head + "***" + v.slice(at);
+}
+
 // --- small crypto helpers --------------------------------------------------
 export async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));

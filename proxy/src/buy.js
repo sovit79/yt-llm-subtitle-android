@@ -28,8 +28,8 @@ header p{margin:0;color:var(--mut);font-size:14.5px}
 .tab{appearance:none;border:1px solid var(--line);background:transparent;color:var(--mut);border-radius:999px;padding:7px 14px;font-size:13.5px;cursor:pointer}
 .tab.on{border-color:var(--acc);color:var(--ink);background:rgba(255,196,107,.1)}
 label.f{display:block;font-size:13px;color:var(--mut);margin:6px 0 4px}
-input[type=tel]{width:100%;max-width:320px;background:#0d1116;border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:11px 12px;font-size:15px;outline:none}
-input[type=tel]:focus{border-color:var(--acc)}
+input[type=tel],input[type=email]{width:100%;max-width:320px;background:#0d1116;border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:11px 12px;font-size:15px;outline:none}
+input[type=tel]:focus,input[type=email]:focus{border-color:var(--acc)}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
 .btn{appearance:none;border:0;border-radius:12px;background:var(--acc);color:#211603;font-weight:800;font-size:15px;padding:12px 18px;cursor:pointer}
 .btn:disabled{opacity:.5;cursor:default}
@@ -59,6 +59,9 @@ export function buyHtml(env, lang = "ko") {
   const plans = Object.values(PLANS || {});
   const krw = plans.filter((p) => p.provider === "payapp");
   const usd = plans.filter((p) => p.provider === "paypal");
+  // Korean PayPal accounts cannot pay Korean-registered sellers, so the hosted
+  // PayPal buttons dead-end ko buyers. Keep the warning note, hide the buttons.
+  const paypalOff = lang === "ko" && env.PAYPAL_KO_CHECKOUT !== "1";
   const dir = isRtl(lang) ? "rtl" : "ltr";
   const planBtn = (p) =>
     `<button class="plan" type="button" data-plan="${p.id}" data-provider="${p.provider}">` +
@@ -68,6 +71,9 @@ export function buyHtml(env, lang = "ko") {
     (p.id === "k3000" ? `<div class="bonus">${escapeHtml(t.monthWorth)}</div>` : "") +
     `</button>`;
   const contactLink = `<a href="mailto:sovit79@gmail.com">sovit79@gmail.com</a>`;
+  const L = lang === "ko"
+    ? { emailLabel: "이메일 (라이선스 키 보관 · 잃어버리면 재발송)", resendTitle: "라이선스 키를 잃어버렸나요?", resendSub: "충전할 때 입력한 이메일을 넣으면 그 이메일로 결제한 라이선스 키를 다시 보내드립니다.", resendBtn: "이메일로 키 다시 받기" }
+    : { emailLabel: "Email (we store your license key and re-send it if you lose it)", resendTitle: "Lost your license key?", resendSub: "Enter the email you used at checkout and we will re-send the license key bought with it.", resendBtn: "Email me the key" };
   const footer1 = escapeHtml(t.footer1).replace(/sovit79@gmail\.com/g, contactLink);
   const steps = [
     format(escapeHtml(t.step1), { ext: `<b>${escapeHtml(t.extName)}</b>` }),
@@ -109,6 +115,7 @@ export function buyHtml(env, lang = "ko") {
     <div class="msg ok" id="copyMsg"></div>
   </div>
   <div class="msg" id="orderMsg"></div>
+  <div class="msg ok" id="mailMsg"></div>
 </section>
 
 <section class="card">
@@ -122,10 +129,14 @@ export function buyHtml(env, lang = "ko") {
       <input id="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="01012345678" maxlength="13">
     </div>
     <div>
-      <div class="tabs"><span class="tab on">🌎 USD — PayPal</span></div>
-      <div class="grid">${usd.map(planBtn).join("")}</div>
+      ${paypalOff ? "" : `<div class="tabs"><span class="tab on">🌎 USD — PayPal</span></div>
+      <div class="grid">${usd.map(planBtn).join("")}</div>`}
       <p class="sub note">${escapeHtml(format(t.paypalNote, { email }))}</p>
     </div>
+  </div>
+  <div style="margin-top:14px">
+    <label class="f" for="email">${escapeHtml(L.emailLabel)}</label>
+    <input id="email" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" maxlength="254">
   </div>
   <div class="row">
     <button class="btn" type="button" id="payBtn" disabled>${escapeHtml(t.payBtn)}</button>
@@ -141,6 +152,16 @@ export function buyHtml(env, lang = "ko") {
     <button class="btn sec" type="button" id="checkBtn">${escapeHtml(t.checkBtn)}</button>
   </div>
   <div class="msg" id="checkMsg"></div>
+</section>
+
+<section class="card">
+  <h2>${escapeHtml(L.resendTitle)}</h2>
+  <p class="sub">${escapeHtml(L.resendSub)}</p>
+  <div class="row">
+    <input id="resendEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" maxlength="254" style="max-width:420px">
+    <button class="btn sec" type="button" id="resendBtn">${escapeHtml(L.resendBtn)}</button>
+  </div>
+  <div class="msg" id="resendMsg"></div>
 </section>
 
 <footer>
@@ -167,6 +188,13 @@ export function buyJs(lang = "ko") {
   ];
   const dict = {};
   for (const k of jsKeys) dict[k] = t[k];
+  const L = lang === "ko"
+    ? { emailInvalid: "이메일 주소를 올바르게 입력하세요.", mailedNote: "라이선스 키를 {}로도 보내드렸습니다. 메일함(스팸함 포함)을 확인하세요.", resendFailed: "메일을 보내지 못했습니다.", resendInvalid: "이메일 주소를 올바르게 입력하세요." }
+    : { emailInvalid: "Enter a valid email address.", mailedNote: "We also emailed the license key to {}. Check your inbox (and spam).", resendFailed: "Could not send the email.", resendInvalid: "Enter a valid email address." };
+  dict.emailInvalid = L.emailInvalid;
+  dict.mailedNote = L.mailedNote;
+  dict.resendFailed = L.resendFailed;
+  dict.resendInvalid = L.resendInvalid;
   const i18nJson = JSON.stringify(dict).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   return `(function () {
   "use strict";
@@ -220,6 +248,23 @@ export function buyJs(lang = "ko") {
   var payMsg = document.getElementById("payMsg");
   var payBtn = document.getElementById("payBtn");
   var phone = document.getElementById("phone");
+  var emailInput = document.getElementById("email");
+
+  // ---- pre-validation funnel counters (client-only; no order created, GET beacon only) ----
+  var EV_KEY = "yt_buy_ev";
+  function bump(ev) {
+    try {
+      var o = {};
+      try { o = JSON.parse(localStorage.getItem(EV_KEY) || "{}") || {}; } catch (_) { o = {}; }
+      o[ev] = (o[ev] || 0) + 1;
+      o.lastAt = Date.now();
+      localStorage.setItem(EV_KEY, JSON.stringify(o));
+    } catch (_) {}
+    try {
+      var evPlan = (selected && selected.plan) || "none";
+      fetch("/health?ev=" + encodeURIComponent(ev) + "&plan=" + encodeURIComponent(evPlan) + "&lang=" + encodeURIComponent(lang), { method: "GET", keepalive: true }).catch(function () {});
+    } catch (_) {}
+  }
 
   // ---- pre-validation funnel counters (client-only; no order created, GET beacon only) ----
   var EV_KEY = "yt_buy_ev";
@@ -260,7 +305,15 @@ export function buyJs(lang = "ko") {
 
   if (payBtn) payBtn.addEventListener("click", async function () {
     if (!selected) { bump("pay_no_plan"); return; }
-    var body = { plan: selected.plan, provider: selected.provider, lang: lang, utm: readUtm() };
+    var em = (emailInput && emailInput.value ? emailInput.value : "").trim();
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(em)) {
+      bump("email_invalid");
+      text(payMsg, I18N.emailInvalid);
+      payMsg.className = "msg err";
+      if (emailInput) emailInput.focus();
+      return;
+    }
+    var body = { plan: selected.plan, provider: selected.provider, lang: lang, utm: readUtm(), email: em };
     if (selected.provider === "payapp") {
       var digits = (phone && phone.value ? phone.value : "").replace(/\\D/g, "");
       if (!/^01[0-9]{8,9}$/.test(digits)) {
@@ -281,7 +334,11 @@ export function buyJs(lang = "ko") {
         body: JSON.stringify(body),
       });
       var data = await res.json().catch(function () { return {}; });
-      if (!res.ok || !data.payurl) throw new Error((data.error && data.error.message) || I18N.startFail);
+      if (!res.ok || !data.payurl) {
+        // Keep the API's message when present; otherwise show the localized "could not start" text.
+        var msg = (data && data.error && data.error.message) || I18N.startFail || "startFail";
+        throw new Error(msg);
+      }
       location.href = data.payurl;
     } catch (e) {
       bump("checkout_err");
@@ -316,6 +373,10 @@ export function buyJs(lang = "ko") {
           document.getElementById("orderCredits").textContent = "+" + Number(data.credits).toLocaleString() + " " + I18N.credits;
           text(document.getElementById("orderKey"), data.key);
           document.getElementById("orderKeyBox").classList.remove("hide");
+          if (data.emailMasked) {
+            var mm = document.getElementById("mailMsg");
+            if (mm) mm.textContent = String(I18N.mailedNote || "").replace("{}", data.emailMasked);
+          }
           if (timer) clearInterval(timer);
           return;
         }
@@ -370,6 +431,28 @@ export function buyJs(lang = "ko") {
       msg.className = "msg err";
       text(msg, String((e && e.message) || e));
     }
+  });
+  var resendBtn = document.getElementById("resendBtn");
+  if (resendBtn) resendBtn.addEventListener("click", async function () {
+    var em = (document.getElementById("resendEmail").value || "").trim();
+    var msg = document.getElementById("resendMsg");
+    msg.className = "msg";
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(em)) { msg.className = "msg err"; text(msg, I18N.resendInvalid); return; }
+    resendBtn.disabled = true;
+    try {
+      var res = await fetch("/api/key/resend", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: em, lang: lang }),
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (data.ok) { msg.className = "msg ok"; text(msg, data.message || I18N.mailedNote.replace("{}", em)); }
+      else { msg.className = "msg err"; text(msg, data.message || (data.error && data.error.message) || I18N.resendFailed); }
+    } catch (e) {
+      msg.className = "msg err";
+      text(msg, String((e && e.message) || e));
+    }
+    resendBtn.disabled = false;
   });
 })();`;
 }

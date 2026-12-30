@@ -114,6 +114,11 @@ const OPS = {
     const rec = { ...o };
     rec.utm = normalizeUtm(o.utm != null ? o.utm : p.utm) || {};
     await put(store, key, rec);
+    // keep a short recent list for support lookups (ids only, no secrets)
+    const recent = (await get(store, "recent")) || [];
+    recent.unshift(rec.id);
+    if (recent.length > 200) recent.length = 200;
+    await put(store, "recent", recent);
     return { ok: true, order: rec };
   },
 
@@ -152,6 +157,14 @@ const OPS = {
     if (patch.payurlIssuedAt != null) {
       const issued = Math.floor(Number(patch.payurlIssuedAt));
       if (Number.isFinite(issued) && issued > 0) rec.payurlIssuedAt = issued;
+    }
+    for (const k of ["keyEmailedAt", "keyResendAt"]) {
+      if (patch[k] != null) rec[k] = Math.floor(Number(patch[k]) || 0);
+    }
+    // Only a still-pending order may be marked failed (e.g. provider link failed).
+    if (patch.status === "failed" && rec.status === "pending") {
+      rec.status = "failed";
+      rec.failedAt = Math.floor(Number(patch.failedAt)) || now();
     }
     touch(rec);
     await put(store, key, rec);
@@ -200,6 +213,7 @@ const OPS = {
     lic.credits = Math.max(0, (lic.credits || 0) + rec.credits);
     lic.totalGranted = (lic.totalGranted || 0) + rec.credits;
     lic.lastGrantAt = now();
+    if (rec.email) lic.email = rec.email;
     await put(store, licKey, lic);
     rec.status = "paid";
     rec.paidAt = now();
@@ -207,6 +221,16 @@ const OPS = {
     rec.paidAmount = paid;
     touch(rec);
     await put(store, key, rec);
+    // remember which orders belong to this contact email so lost keys can be re-sent
+    if (rec.emailHash) {
+      const mapKey = "eml:" + rec.emailHash;
+      const ids = (await get(store, mapKey)) || [];
+      if (!ids.includes(rec.id)) {
+        ids.unshift(rec.id);
+        if (ids.length > 20) ids.length = 20;
+        await put(store, mapKey, ids);
+      }
+    }
     return { ok: true, already: false, created, order: rec, credits: lic.credits };
   },
 
@@ -240,6 +264,50 @@ const OPS = {
     touch(rec);
     await put(store, key, rec);
     return { ok: true, order: rec, clawedBack: claw, credits: lic ? lic.credits : 0 };
+  },
+
+  // Orders that were paid with this contact email (emailHash = sha256(normalized email)).
+  // Returns ids only; the caller reads and decrypts each order's license key.
+  async email_orders(store, p) {
+    if (typeof p.emailHash !== "string" || !/^[0-9a-f]{64}$/.test(p.emailHash)) return { ok: false, error: "bad_hash" };
+    const ids = (await get(store, "eml:" + p.emailHash)) || [];
+    return { ok: true, orderIds: ids };
+  },
+
+  // ---- dashboard statistics (admin) ------------------------------------
+  async stats(store, p) {
+    const ordersMap = await store.state.storage.list({ prefix: "ord:" });
+    const licMap = await store.state.storage.list({ prefix: "lic:" });
+    const t = now();
+    const day30 = t - 30 * 86400000;
+    const byStatus = { pending: 0, paid: 0, refunded: 0, canceled: 0 };
+    const revenue = { KRW: 0, USD: 0 };
+    const revenue30 = { KRW: 0, USD: 0 };
+    const refunded = { KRW: 0, USD: 0 };
+    let totalOrders = 0, paidCount = 0, creditsGranted = 0;
+    for (const [, o] of ordersMap) {
+      if (!o) continue;
+      totalOrders++;
+      byStatus[o.status] = (byStatus[o.status] || 0) + 1;
+      const cur = o.currency === "USD" ? "USD" : "KRW";
+      if (o.status === "paid") {
+        paidCount++;
+        revenue[cur] += Number(o.amount) || 0;
+        creditsGranted += Number(o.credits) || 0;
+        if ((o.paidAt || 0) >= day30) revenue30[cur] += Number(o.amount) || 0;
+      }
+      if (o.status === "refunded") refunded[cur] += Number(o.amount) || 0;
+    }
+    let licenses = 0, creditsLeft = 0, creditsSpent = 0, tokens = 0, disabled = 0;
+    for (const [, l] of licMap) {
+      if (!l) continue;
+      licenses++;
+      creditsLeft += Number(l.credits) || 0;
+      creditsSpent += Number(l.totalSpent) || 0;
+      tokens += Number(l.tokens) || 0;
+      if (l.disabled) disabled++;
+    }
+    return { ok: true, stats: { totalOrders, byStatus, revenue, revenue30, refunded, paidCount, creditsGranted, licenses, creditsLeft, creditsSpent, tokens, disabled } };
   },
 
   // ---- rate limiting ----------------------------------------------------

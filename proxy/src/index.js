@@ -6,14 +6,16 @@
 
 import { Store, storeCall } from "./store.js";
 import { buyCss, buyHtml, buyJs } from "./buy.js";
+import { adminCss, adminHtml, adminJs } from "./admin.js";
 import { detectLocale, normalizeLocale, buyStrings, format } from "./i18n.js";
 import {
   PLANS, GOODNAME, publicBase, LICENSE_RE, ORDER_RE, resolvePlan,
   sha256Hex, newOrderId, newLicenseKey, ctEq, encryptLicense, decryptLicense,
   payappCreatePayment, payappVerifyFeedback, paypalPayUrl, paypalEmail,
-  paypalVerifyIpn, parseForm,
+  paypalVerifyIpn, parseForm, normalizeEmail, maskEmail,
 } from "./payments.js";
 import { notifySale } from "./notify.js";
+import { sendKeyMail, emailConfigured } from "./mail.js";
 
 export { Store };
 
@@ -468,6 +470,18 @@ async function handleCheckout(req, env) {
   const provider = String(body.provider || plan.provider);
   if (provider !== plan.provider) return json({ error: { message: T().providerMismatch } }, 400);
 
+  // PayPal KR blocks Korean-registered accounts from paying Korean-registered
+  // sellers (domestic payments disabled), so hosted `_xclick` dead-ends Korean
+  // buyers at paypal.com. Hide/block PayPal on the Korean page by default to
+  // stop orphan pending orders; PAYPAL_KO_CHECKOUT=1 restores it if a
+  // non-Korean PayPal seller account is ever wired up.
+  if (provider === "paypal") {
+    if (lang === "ko" && env.PAYPAL_KO_CHECKOUT !== "1") {
+      return json({ error: { message: "PayPal은 한국 PayPal 계정 간 결제를 지원하지 않아 현재 사용할 수 없습니다. PayApp(₩)을 이용하세요." } }, 400);
+    }
+    if (!paypalEmail(env)) return json({ error: { message: T().serverConfigErr } }, 503);
+  }
+
   let phoneDigits = "";
   if (provider === "payapp") {
     phoneDigits = String(body.phone || "").replace(/\D/g, "");
@@ -475,6 +489,13 @@ async function handleCheckout(req, env) {
       return json({ error: { message: T().phoneErr } }, 400);
     }
   }
+
+  // Buyer contact email: stored with the order so the license key can be re-sent later.
+  const email = normalizeEmail(body.email);
+  if (!email) {
+    return json({ error: { message: lang === "en" ? "Enter a valid email address. It is used to store and re-send your license key." : "이메일 주소를 올바르게 입력하세요. 라이선스 키 보관·재발송에 사용됩니다." } }, 400);
+  }
+  const mailLang = lang === "en" ? "en" : "ko";
 
   const id = newOrderId();
   const licenseKey = newLicenseKey();
@@ -496,6 +517,9 @@ async function handleCheckout(req, env) {
     createdAt: Date.now(),
     licenseHash,
     licenseEnc,
+    email,
+    emailHash: await sha256Hex(email),
+    lang: mailLang,
     utm: sanitizeUtm(body.utm),
     uaClass: classifyUa(req),
   };
@@ -506,12 +530,17 @@ async function handleCheckout(req, env) {
   if (provider === "payapp") {
     const pay = await payappCreatePayment(env, order, phoneDigits);
     if (!pay.ok) {
+      // Do not leave an orphan "pending" order when the provider link failed.
+      await storeCall(env, "order_update", { id, patch: { status: "failed", failedAt: Date.now() } }).catch(() => {});
       return json({ error: { message: T().payappFail } }, 502);
     }
     if (pay.mulNo) await storeCall(env, "order_update", { id, patch: { payappMulNo: pay.mulNo, payurlIssuedAt: Date.now() } }).catch(() => {});
     else await storeCall(env, "order_update", { id, patch: { payurlIssuedAt: Date.now() } }).catch(() => {});
     return json({ orderId: id, payurl: pay.payurl });
   }
+  // PayPal payurl is built locally (hosted Buy Now), but stamp issuance for parity
+  // with PayApp so the ledger can tell "link issued" from "never started".
+  await storeCall(env, "order_update", { id, patch: { payurlIssuedAt: Date.now() } }).catch(() => {});
   return json({ orderId: id, payurl: paypalPayUrl(env, order) });
 }
 
@@ -538,12 +567,96 @@ async function handleOrderQuery(req, env) {
     label: plan.label || "",
     createdAt: o.createdAt,
     paidAt: o.paidAt || null,
+    emailMasked: maskEmail(o.email || ""),
+    emailed: !!o.keyEmailedAt,
   };
   if ((o.status === "paid" || o.status === "refunded") && o.licenseEnc) {
     const key = await decryptLicense(env, o.licenseEnc);
     if (key) out.key = key;
   }
   return json(out);
+}
+
+// Send the license key of one paid order to the buyer's email (after payment).
+// Safe to call repeatedly: only marks keyEmailedAt (and skips if already sent).
+async function emailPaidOrder(env, orderId, { force = false } = {}) {
+  try {
+    const got = await storeCall(env, "order_get", { id: orderId });
+    const o = got && got.order;
+    if (!o) return { ok: false, error: "not_found" };
+    if (!o.email || !o.licenseEnc) return { ok: false, error: "no_email" };
+    if (o.keyEmailedAt && !force) return { ok: true, already: true };
+    const key = await decryptLicense(env, o.licenseEnc);
+    if (!key) return { ok: false, error: "decrypt" };
+    const r = await sendKeyMail(env, {
+      to: o.email,
+      lang: o.lang || "ko",
+      items: [{ key, plan: o.plan, credits: o.credits, amount: o.amount, currency: o.currency, paidAt: o.paidAt || o.createdAt, createdAt: o.createdAt, id: o.id }],
+      kind: o.keyEmailedAt ? "resend" : "paid",
+    });
+    if (r.ok) {
+      const patch = o.keyEmailedAt ? { keyResendAt: Date.now() } : { keyEmailedAt: Date.now() };
+      await storeCall(env, "order_update", { id: o.id, patch }).catch(() => {});
+    }
+    return r;
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+// POST /api/key/resend {email} — "키를 잃어버렸어요": mail the license keys bought with this email.
+async function handleKeyResend(req, env) {
+  const ip = clientIp(req);
+  try {
+    const rl = await storeCall(env, "rl_hit", { key: "kr_ip:" + ip, limit: 15, windowSec: 600 });
+    if (!rl.ok) return json({ error: { message: "요청이 너무 많습니다. 잠시 후 다시 시도하세요." } }, 429);
+  } catch (_) {}
+  const { tooBig, raw } = await readBodyLimited(req, 1024);
+  if (tooBig) return json({ error: { message: "잘못된 요청" } }, 413);
+  let body;
+  try { body = JSON.parse(raw || "{}"); } catch (_) { return json({ error: { message: "잘못된 요청" } }, 400); }
+  const email = normalizeEmail(body.email);
+  if (!email) return json({ error: { message: "이메일 주소를 올바르게 입력하세요." } }, 400);
+  const bl = normalizeLocale(body.lang) || "ko";
+  const lang = bl === "en" ? "en" : "ko";
+  const emailHash = await sha256Hex(email);
+  try {
+    const rl = await storeCall(env, "rl_hit", { key: "kr_eml:" + emailHash, limit: 5, windowSec: 3600 });
+    if (!rl.ok) return json({ error: { message: "재발송 요청이 너무 잦습니다. 잠시 후 다시 시도하세요." } }, 429);
+  } catch (_) {}
+  if (!emailConfigured(env)) {
+    return json({ ok: true, sent: false, message: lang === "en"
+      ? "Email sending is not configured yet. Please contact sovit79@gmail.com."
+      : "이메일 발송 설정이 아직 완료되지 않았습니다. sovit79@gmail.com으로 문의해 주세요." });
+  }
+  const lookup = await storeCall(env, "email_orders", { emailHash });
+  const ids = (lookup && lookup.orderIds) || [];
+  const items = [];
+  for (const id of ids.slice(0, 8)) {
+    const got = await storeCall(env, "order_get", { id });
+    const o = got && got.order;
+    if (!o || !o.licenseEnc) continue;
+    if (o.status !== "paid" && o.status !== "refunded") continue;
+    const key = await decryptLicense(env, o.licenseEnc);
+    if (!key) continue;
+    items.push({ key, plan: o.plan, credits: o.credits, amount: o.amount, currency: o.currency, paidAt: o.paidAt || o.createdAt, createdAt: o.createdAt, id: o.id });
+  }
+  if (!items.length) {
+    return json({ ok: true, sent: false, found: false, message: lang === "en"
+      ? "No top-up was found for this email. Check the email address used at checkout."
+      : "이 이메일로 충전한 내역을 찾지 못했습니다. 결제할 때 입력한 이메일을 확인해 주세요." });
+  }
+  const mail = await sendKeyMail(env, { to: email, lang, items, kind: "resend" });
+  if (!mail.ok) {
+    return json({ ok: false, sent: false, found: true, message: lang === "en"
+      ? "Could not send the email. Please try again later or contact sovit79@gmail.com."
+      : "메일 발송에 실패했습니다. 잠시 후 다시 시도하시거나 sovit79@gmail.com으로 문의해 주세요." }, 502);
+  }
+  const nowMs = Date.now();
+  for (const it of items) await storeCall(env, "order_update", { id: it.id, patch: { keyResendAt: nowMs } }).catch(() => {});
+  return json({ ok: true, sent: true, found: true, count: items.length, message: lang === "en"
+    ? "We sent the license key to your email. Check your inbox (and spam folder)."
+    : "입력한 이메일로 라이선스 키를 보내드렸습니다. 받은편지함(스팸함 포함)을 확인하세요." });
 }
 
 async function handleMe(req, env) {
@@ -606,7 +719,11 @@ async function handlePayappWebhook(req, env) {
       if (!r || !r.ok) console.warn("payapp_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
       else {
         console.log(JSON.stringify({ evt: "payapp_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
-        if (!r.already) await notifySale(env, { provider: "payapp", orderId, amount: price, credits: order.credits, plan: order.plan, ref: mulNo });
+        if (!r.already) {
+          await notifySale(env, { provider: "payapp", orderId, amount: price, credits: order.credits, plan: order.plan, ref: mulNo });
+          const m = await emailPaidOrder(env, orderId);
+          console.log(JSON.stringify({ evt: "payapp_key_mail", order: orderId.slice(0, 8), ok: !!(m && m.ok), err: (m && (m.error || m.reason)) || "" }));
+        }
       }
       return text("SUCCESS", 200);
     }
@@ -673,7 +790,11 @@ async function handlePaypalWebhook(req, env) {
       if (!r || !r.ok) console.warn("paypal_pay_failed", orderId.slice(0, 8), (r && r.reason) || "");
       else {
         console.log(JSON.stringify({ evt: "paypal_paid", order: orderId.slice(0, 8), credits: order.credits, already: !!r.already }));
-        if (!r.already) await notifySale(env, { provider: "paypal", orderId, amount: gross, credits: order.credits, plan: order.plan, ref: txnId });
+        if (!r.already) {
+          await notifySale(env, { provider: "paypal", orderId, amount: gross, credits: order.credits, plan: order.plan, ref: txnId });
+          const m = await emailPaidOrder(env, orderId);
+          console.log(JSON.stringify({ evt: "paypal_key_mail", order: orderId.slice(0, 8), ok: !!(m && m.ok), err: (m && (m.error || m.reason)) || "" }));
+        }
       }
       return text("", 200);
     }
@@ -693,9 +814,24 @@ async function handlePaypalWebhook(req, env) {
 // Admin (manual credit grants for support / cash / promo)
 // ---------------------------------------------------------------------------
 async function handleAdmin(req, env, action) {
-  if (!env.ADMIN_TOKEN) return json({ error: { message: "admin_not_configured" } }, 503);
+  if (!env.ADMIN_TOKEN && !env.ADMIN_PASSWORD) return json({ error: { message: "admin_not_configured" } }, 503);
   const token = bearer(req);
-  if (!ctEq(token, env.ADMIN_TOKEN)) return json({ error: { message: "forbidden" } }, 403);
+  const tokenOk =
+    (env.ADMIN_TOKEN && ctEq(token, env.ADMIN_TOKEN)) ||
+    (env.ADMIN_PASSWORD && ctEq(token, env.ADMIN_PASSWORD));
+  if (!tokenOk) {
+    try {
+      await storeCall(env, "rl_hit", { key: "admdeny:" + clientIp(req), limit: 30, windowSec: 600 });
+    } catch (_) {}
+    return json({ error: { message: "forbidden" } }, 403);
+  }
+  if (action === "login") {
+    try {
+      const rl = await storeCall(env, "rl_hit", { key: "admlogin:" + clientIp(req), limit: 20, windowSec: 600 });
+      if (!rl.ok) return json({ error: { message: "too_many_requests" } }, 429);
+    } catch (_) {}
+    return json({ ok: true, admin: true });
+  }
   try {
     const rl = await storeCall(env, "rl_hit", { key: "adm:" + clientIp(req), limit: 60, windowSec: 600 });
     if (!rl.ok) return json({ error: { message: "too_many_requests" } }, 429);
@@ -751,6 +887,71 @@ async function handleAdmin(req, env, action) {
     if (!r || !r.ok) return json({ error: { message: "list_failed" } }, 500);
     return json({ ok: true, orders: r.orders, total: r.total });
   }
+  if (action === "email_order") {
+    const id = String(body.id || "").trim();
+    if (!ORDER_RE.test(id)) return json({ error: { message: "bad_id" } }, 400);
+    const r = await emailPaidOrder(env, id, { force: !!body.force });
+    return json({ ok: !!(r && r.ok), mail: r, emailConfigured: emailConfigured(env) }, r && r.ok ? 200 : 502);
+  }
+  if (action === "mail_test") {
+    const to = normalizeEmail(body.to);
+    if (!to) return json({ error: { message: "bad_email" } }, 400);
+    const fakeKey = "ytk_" + "0".repeat(40);
+    const r = await sendKeyMail(env, { to, lang: body.lang === "en" ? "en" : "ko", kind: "resend",
+      items: [{ key: fakeKey, plan: "k1000", credits: 1000, amount: 1000, currency: "KRW", paidAt: Date.now(), createdAt: Date.now(), id: "test" }] });
+    return json({ ok: !!(r && r.ok), mail: r, emailConfigured: emailConfigured(env) }, r && r.ok ? 200 : 502);
+  }
+  if (action === "stats") {
+    const r = await storeCall(env, "stats", {});
+    if (!r || !r.ok) return json({ error: { message: "stats_failed" } }, 500);
+    return json({ ok: true, stats: r.stats });
+  }
+  if (action === "buyer") {
+    const email = normalizeEmail(body.email);
+    if (!email) return json({ error: { message: "이메일을 입력하세요." } }, 400);
+    const emailHash = await sha256Hex(email);
+    const lk = await storeCall(env, "email_orders", { emailHash });
+    const ids = [];
+    for (const id of (lk && lk.orderIds) || []) ids.push(id);
+    const all = await storeCall(env, "order_list", { limit: 500 });
+    for (const o of (all && all.orders) || []) {
+      if (o && String(o.email || "").toLowerCase() === email && !ids.includes(o.id)) ids.push(o.id);
+    }
+    const orders = [];
+    let license = null;
+    for (const id of ids.slice(0, 20)) {
+      const got = await storeCall(env, "order_get", { id });
+      const o = got && got.order;
+      if (!o) continue;
+      let key = "";
+      if (o.licenseEnc) key = (await decryptLicense(env, o.licenseEnc)) || "";
+      orders.push({ id: o.id, plan: o.plan, provider: o.provider, amount: o.amount, currency: o.currency, credits: o.credits, status: o.status, createdAt: o.createdAt, paidAt: o.paidAt || null, key, keyEmailedAt: o.keyEmailedAt || 0, keyResendAt: o.keyResendAt || 0 });
+      if (!license && o.licenseHash) {
+        const lg = await storeCall(env, "license_get", { hash: o.licenseHash });
+        if (lg && lg.license) {
+          const l = lg.license;
+          license = { hash: l.hash, credits: l.credits || 0, totalGranted: l.totalGranted || 0, totalSpent: l.totalSpent || 0, tokens: l.tokens || 0, createdAt: l.createdAt || 0, lastUsedAt: l.lastUsedAt || 0, disabled: !!l.disabled };
+        }
+      }
+    }
+    return json({ ok: true, found: orders.length > 0, email, orders, license });
+  }
+  if (action === "buyer_credit") {
+    const hash = String(body.hash || "").trim();
+    if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: { message: "bad_hash" } }, 400);
+    const credits = Math.floor(Number(body.credits));
+    if (!Number.isFinite(credits) || credits < 1 || credits > 5_000_000) return json({ error: { message: "credits 1..5000000" } }, 400);
+    const r = await storeCall(env, "license_grant", { hash, credits, note: String(body.note || "admin buyer_credit").slice(0, 80), source: "admin" });
+    if (!r || !r.ok) return json({ error: { message: "grant_failed" } }, 500);
+    return json({ ok: true, credits: r.license.credits });
+  }
+  if (action === "buyer_disable") {
+    const hash = String(body.hash || "").trim();
+    if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: { message: "bad_hash" } }, 400);
+    const r = await storeCall(env, "license_disable", { hash, disabled: !!body.disabled });
+    if (!r || !r.ok) return json({ error: { message: "not_found" } }, 404);
+    return json({ ok: true, disabled: !!r.license.disabled, credits: r.license.credits });
+  }
   return json({ error: { message: "unknown_action" } }, 404);
 }
 
@@ -777,7 +978,9 @@ export default {
           creditsConfigured: !!env.STORE && !!env.LICENSE_ENC_KEY,
           payappConfigured: !!(env.PAYAPP_USERID && env.PAYAPP_LINKKEY && env.PAYAPP_LINKVAL),
           paypalConfigured: !!env.PAYPAL_EMAIL,
-          creditRatePer1kTokens: Number(env.CREDITS_PER_1K_TOKENS) || 5,
+          emailConfigured: emailConfigured(env),
+          adminConfigured: !!(env.ADMIN_TOKEN || env.ADMIN_PASSWORD),
+          creditRatePer1kTokens: Number(env.CREDITS_PER_1K_TOKENS) || 0.2,
           fallbackCount: (fbStat && fbStat.count) || 0,
           fallbackLastAt: (fbStat && fbStat.lastAt) || 0,
           fallbackLastFromStatus: (fbStat && fbStat.lastFromStatus) || 0,
@@ -785,6 +988,12 @@ export default {
       }
 
       // ---- Chrome extension credit store front-end -----------------------
+      // PayApp's skip_cstpage=y returns the buyer with a POST to returnurl (/buy?order=…);
+      // answer it with 303 so the browser lands on the normal GET page and sees the key.
+      if (req.method === "POST" && (url.pathname === "/buy" || url.pathname === "/buy/")) {
+        const loc = "/buy" + (url.search || "");
+        return new Response(null, { status: 303, headers: { location: loc, "cache-control": "no-store" } });
+      }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/buy" || url.pathname === "/buy/")) {
         const lang = detectLocale(req, url);
         const headers = { ...HTML_HEADERS };
@@ -799,6 +1008,15 @@ export default {
       if (req.method === "GET" && url.pathname === "/buy.js") {
         return text(buyJs(detectLocale(req, url)), 200, "application/javascript; charset=utf-8");
       }
+      if (req.method === "GET" && url.pathname === "/admin") {
+        return new Response(adminHtml(), { status: 200, headers: HTML_HEADERS });
+      }
+      if (req.method === "GET" && url.pathname === "/admin.css") {
+        return text(adminCss(), 200, "text/css; charset=utf-8");
+      }
+      if (req.method === "GET" && url.pathname === "/admin.js") {
+        return text(adminJs(), 200, "application/javascript; charset=utf-8");
+      }
       if (req.method === "POST" && url.pathname === "/api/checkout") {
         return cors(await handleCheckout(req, env));
       }
@@ -807,6 +1025,9 @@ export default {
       }
       if (req.method === "GET" && url.pathname === "/api/me") {
         return cors(await handleMe(req, env));
+      }
+      if (req.method === "POST" && url.pathname === "/api/key/resend") {
+        return cors(await handleKeyResend(req, env));
       }
 
       // ---- webhooks (no CORS, text responses) ---------------------------

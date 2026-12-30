@@ -4,26 +4,26 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 
 [vars]
-PACKAGE_NAME = "com.sovit.ytllmsubtitle"
-OPENCODE_BASE = "https://opencode.ai/inference/go/openai/v1/chat/completions"
-DEFAULT_MODEL = "deepseek-v4.1-flash"
-ALLOWED_MODELS = "deepseek-v4.1-flash"
-MAX_BODY_CHARS = "120000"
-REQUIRED_UA = "AIJaumak-Android"
-# 1 while we still test with the debug build / before Play service-account verification is wired. Set to 0 for store release.
-ENABLE_DEV_TOKEN = "1"
-DAILY_REQUESTS = "800"
+ALLOWED_MODELS = "deepseek-v4.1-flash,deepseek-v4.1-flash-fast,deepseek-v4-pro,glm-5.3-flash,glm-5.3,gpt-5.6-luna,gpt-6-luna,gemini-4-argon,claude-haiku-5-5,kimi-k3,minimax-m3,qwen3.8-flash,qwen3.8-max,grok-4.7,hy4-flash,step-5,longcat-2.5"
+CREDITS_PER_1K_TOKENS = "0.2"
 DAILY_CHARS = "1800000"
+DAILY_REQUESTS = "800"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
+ENABLE_DEV_TOKEN = "1"
+LICENSE_DAILY_CHARS = "3000000"
+LICENSE_DAILY_REQUESTS = "600"
+LICENSE_MAX_CONCURRENT = "8"
+MAIL_BCC = "sovit79@gmail.com"
+MAIL_FROM = "AI 자막 리번역 <noreply@mail.salesconquest.online>"
+MAIL_REPLY_TO = "sovit79@gmail.com"
+MAX_BODY_CHARS = "120000"
 MAX_CONCURRENT = "5"
-# ---- Chrome extension prepaid credits ----
-PUBLIC_BASE = "https://yt-llm-subtitle-proxy.sovit79.workers.dev"
+OPENCODE_BASE = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+PACKAGE_NAME = "com.sovit.ytllmsubtitle"
 PAYAPP_USERID = "yonglong"
 PAYPAL_EMAIL = "hsstaple79@gmail.com"
-# 1,000 upstream tokens (input+output) = N credits. 1 credit ~ 1 KRW.
-CREDITS_PER_1K_TOKENS = "0.2"
-LICENSE_DAILY_REQUESTS = "3000"
-LICENSE_DAILY_CHARS = "6000000"
-LICENSE_MAX_CONCURRENT = "8"
+PUBLIC_BASE = "https://yt-llm-subtitle-proxy.sovit79.workers.dev"
+REQUIRED_UA = "AIJaumak-Android"
 
 [[durable_objects.bindings]]
 name = "RATE_LIMITER"
@@ -43,3 +43,6 @@ new_sqlite_classes = ["Store"]
 
 [observability]
 enabled = true
+
+[[send_email]]
+name = "EMAIL"
