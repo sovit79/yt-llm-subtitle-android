@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   BUY_I18N, BUY_LOCALES, detectLocale, normalizeLocale, buyStrings, format, isRtl,
 } from "../src/i18n.js";
@@ -110,6 +111,24 @@ test("T266 pricing wording is ported (₩1,000 ≈ 100h, ₩3,000 ≈ 300h) and 
   assert.ok(!ko.includes("90시간"));
   assert.ok(!en.includes("90 hours"));
   assert.ok(buyHtml(env, "ja").includes("₩1,000 ≈ 100h"));
+});
+
+test("T2735: gen-i18n.py template stays on the token rule (0.2 credits / 1K tokens) and /buy sub copies carry it", () => {
+  const gen = fs.readFileSync(new URL("../tools/gen-i18n.py", import.meta.url), "utf8");
+  assert.ok(!gen.includes("자막 묶음(약 48줄)"), "gen-i18n template still has the old 48-line rule");
+  assert.ok(gen.includes("토큰 1K당 0.2크레딧"), "gen-i18n template uses the token rule");
+  const rule = "크레딧은 사용한 토큰 1K당 0.2크레딧 차감됩니다(요청당 최소 1크레딧, 1크레딧 ≈ 1원). 잔액은 충전 페이지에서 키로 확인할 수 있습니다.";
+  assert.ok(String(BUY_I18N.ko.sub).endsWith(rule), "ko sub must end with the token rule");
+  for (const l of BUY_LOCALES) {
+    const sub = String(BUY_I18N[l].sub);
+    assert.ok(!/48\s*줄|48 lines|48-line|~48|subtitle batch/i.test(sub), `old 48-line wording in ${l}.sub`);
+    assert.ok(/[0۰][.,٫][2۲]/.test(sub), `token rate missing in ${l}.sub`); // fa uses Persian digits
+  }
+  const env = { PAYPAL_EMAIL: "hsstaple79@gmail.com" };
+  const ko = buyHtml(env, "ko");
+  assert.ok(ko.includes("토큰 1K당 0.2크레딧"));
+  assert.ok(ko.includes("요청당 최소 1크레딧"));
+  assert.ok(!ko.includes("자막 묶음(약 48줄)당 최소 1크레딧"));
 });
 
 test("format fills placeholders", () => {
