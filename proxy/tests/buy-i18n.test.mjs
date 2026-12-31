@@ -112,6 +112,20 @@ test("T266 pricing wording is ported (₩1,000 ≈ 100h, ₩3,000 ≈ 300h) and 
   assert.ok(buyHtml(env, "ja").includes("₩1,000 ≈ 100h"));
 });
 
+test("T2733 buy sub copy uses the token rule (0.2 credit / 1K tokens) in all 47 locales", () => {
+  for (const l of BUY_LOCALES) {
+    const sub = String(BUY_I18N[l].sub);
+    assert.ok(!/48\s*줄|48 lines|48-line|~48|subtitle batch/i.test(sub), `old 48-line wording in ${l}.sub`);
+    assert.ok(/0[.,]2|0\.2/.test(sub), `token rate missing in ${l}.sub`);
+  }
+  const env = { PAYPAL_EMAIL: "hsstaple79@gmail.com" };
+  const ko = buyHtml(env, "ko");
+  assert.ok(ko.includes("토큰 1K당 0.2크레딧"));
+  assert.ok(ko.includes("요청당 최소 1크레딧"));
+  assert.ok(!ko.includes("자막 묶음(약 48줄)당 최소 1크레딧"));
+  assert.ok(buyHtml(env, "en").includes("0.2 credit per 1K tokens"));
+});
+
 test("format fills placeholders", () => {
   assert.equal(format("Balance {credits} · {tokens}", { credits: 10, tokens: 5 }), "Balance 10 · 5");
   assert.equal(format("x {missing} y", {}), "x  y");
