@@ -71,4 +71,4 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 
 ## 배포 정본
 
-2027-01-01(T2838): Worker 배포 정본은 이 저장소 \`proxy/\`입니다(wrangler.toml·tests·README). 소스 최신본은 모노레포 \`yt-llm-subtitle/proxy/src\`에서 포트했으며, 이후 수정은 이쪽에 반영합니다. \`npx wrangler deploy\`는 대표 승인 후 집행.
+2027-01-01(T2838): Worker 배포 정본은 이 저장소 `proxy/`입니다(wrangler.toml·tests·README). 소스 최신본은 모노레포 `yt-llm-subtitle/proxy/src`에서 포트했으며, 이후 수정은 이쪽에 반영합니다. `npx wrangler deploy`는 대표 승인 후 집행.
