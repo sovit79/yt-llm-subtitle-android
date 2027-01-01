@@ -24,8 +24,10 @@ data class SubSettings(
     var ovXFrac: Float = 0f,
     var ovYFrac: Float = 0.12f,   // landscape / fullscreen (from bottom)
     var ovYFracP: Float = 0.72f,  // portrait watch page (from bottom)
-    // subscription ("sub") vs own API key ("own")
+    // subscription ("sub") vs credit license key ("credit") vs own API key ("own")
     var useMode: String = "sub",
+    /** Prepaid credit license key (ytk_...) bought on the purchase site. */
+    var creditKey: String = "",
     var subToken: String = "",
     var subActive: Boolean = false,
     var subExpiresAt: String = "",
@@ -39,9 +41,45 @@ data class SubSettings(
         return "$videoId|$targetLang|$sourceLang|${host}|${eff.model}|$styleTag|${if (preciseSync) "ps1" else "ps0"}"
     }
 
+    fun hasCreditKey(): Boolean =
+        creditKey.trim().isNotBlank() || apiKey.trim().startsWith("ytk_")
+
+    fun hasOwnKey(): Boolean =
+        apiKey.trim().isNotBlank() && !apiKey.trim().startsWith("ytk_")
+
+    fun isSubActive(): Boolean = subActive && subToken.isNotBlank()
+
+    /** Any configured engine can start the service, not only a subscription. */
+    fun canStart(): Boolean = isSubActive() || hasCreditKey() || hasOwnKey()
+
+    /**
+     * Mode actually in effect. A stored credit/own key wins over the default
+     * subscription mode when there is no active subscription, so entering a
+     * key is enough to start (no separate mode switch needed).
+     */
+    fun resolvedUseMode(): String = when {
+        useMode == "credit" || useMode == "own" -> useMode
+        isSubActive() -> "sub"
+        hasCreditKey() -> "credit"
+        hasOwnKey() -> "own"
+        else -> "sub"
+    }
+
     /** When subscribed, translation goes through our proxy with the purchase token as the key. */
     fun effective(): SubSettings {
-        if (useMode != "sub" || subToken.isBlank()) return this
+        // Credit license keys (ytk_...) always go through our proxy, which
+        // applies the admin LLM settings server-side.
+        val ck = creditKey.trim().ifBlank { apiKey.trim().takeIf { it.startsWith("ytk_") } ?: "" }
+        if (resolvedUseMode() == "credit" && ck.isNotBlank()) return this.copy(
+            apiUrl = PROXY_BASE + "/v1",
+            apiKey = ck,
+            model = PROXY_MODEL,
+        )
+        if (apiKey.trim().startsWith("ytk_")) return this.copy(
+            apiUrl = PROXY_BASE + "/v1",
+            model = PROXY_MODEL,
+        )
+        if (resolvedUseMode() != "sub" || subToken.isBlank()) return this
         return this.copy(
             apiUrl = PROXY_BASE + "/v1",
             apiKey = subToken,
@@ -86,12 +124,13 @@ object SettingsStore {
                 ovYFrac = o.optDouble("ovYFrac", d.ovYFrac.toDouble()).toFloat(),
                 ovYFracP = o.optDouble("ovYFracP", d.ovYFracP.toDouble()).toFloat(),
                 useMode = o.optString("useMode", d.useMode),
+                creditKey = o.optString("creditKey", d.creditKey),
                 subToken = o.optString("subToken", d.subToken),
                 subActive = o.optBoolean("subActive", d.subActive),
                 subExpiresAt = o.optString("subExpiresAt", d.subExpiresAt).let { if (it == "null") "" else it },
                 subPlan = o.optString("subPlan", d.subPlan),
                 appLang = o.optString("appLang", d.appLang),
-            )
+            ).let { it.copy(useMode = it.resolvedUseMode()) }
         } catch (_: Throwable) { SubSettings() }
     }
 
@@ -117,6 +156,7 @@ object SettingsStore {
         o.put("ovYFrac", s.ovYFrac.toDouble())
         o.put("ovYFracP", s.ovYFracP.toDouble())
         o.put("useMode", s.useMode)
+        o.put("creditKey", s.creditKey)
         o.put("subToken", s.subToken)
         o.put("subActive", s.subActive)
         o.put("subExpiresAt", s.subExpiresAt)

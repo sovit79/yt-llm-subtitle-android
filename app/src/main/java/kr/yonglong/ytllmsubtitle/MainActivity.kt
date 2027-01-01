@@ -138,8 +138,7 @@ class MainActivity : ComponentActivity() {
     private fun handleQuickStart(intent: Intent?): Boolean {
         if (intent?.action != ACTION_QUICK_START) return false
         val s = SettingsStore.load(this)
-        val subActive = s.subActive && s.subToken.isNotBlank()
-        if (!subActive || !isOverlayGranted(this)) return false
+        if (!s.canStart() || !isOverlayGranted(this)) return false
         if (YtSubService.instance == null) YtSubService.start(this)
         launchYouTubeApp(this)
         return true
@@ -280,7 +279,8 @@ fun MainScreen() {
     val overlayOk = remember(tick) { isOverlayGranted(ctx) }
     val a11yOk = remember(tick) { isAccessibilityEnabled(ctx) }
     val listenerOk = remember(tick) { isNotificationListenerEnabled(ctx) }
-    val subActive = settings.subActive && settings.subToken.isNotBlank()
+    val subActive = settings.isSubActive()
+    val canStart = settings.canStart()
     val credits = listOf(overlayOk, a11yOk, listenerOk).count { it }
 
     BackHandler(enabled = tab != 0) { tab = 0 }
@@ -312,7 +312,7 @@ fun MainScreen() {
                 HomeTab(
                     ctx = ctx, settings = settings, running = running, status = status,
                     overlayOk = overlayOk, a11yOk = a11yOk, listenerOk = listenerOk,
-                    subActive = subActive, credits = credits, bTick = bTick,
+                    subActive = subActive, canStart = canStart, credits = credits, bTick = bTick,
                     onStart = {
                         if (!overlayOk) {
                             ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
@@ -368,6 +368,7 @@ private fun HomeTab(
     a11yOk: Boolean,
     listenerOk: Boolean,
     subActive: Boolean,
+    canStart: Boolean,
     credits: Int,
     bTick: Int,
     onStart: () -> Unit,
@@ -443,20 +444,20 @@ private fun HomeTab(
                 }
                 Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = { if (running) onStop() else if (!subActive) onNeedSub() else onStart() },
+                    onClick = { if (running) onStop() else if (!canStart) onNeedSub() else onStart() },
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (running) CardBgHi else if (!subActive) Amber else Accent,
-                        contentColor = if (!running && !subActive) Color(0xFF1A1A1A) else Ink,
+                        containerColor = if (running) CardBgHi else if (!canStart) Amber else Accent,
+                        contentColor = if (!running && !canStart) Color(0xFF1A1A1A) else Ink,
                     ),
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                 ) {
                     Text(
-                        if (running) I18n.t("자막 끄기") else if (!subActive) I18n.t("월 구독하고 시작하기") else I18n.t("자막 시작하기"),
+                        if (running) I18n.t("자막 끄기") else if (!canStart) I18n.t("월 구독하고 시작하기") else I18n.t("자막 시작하기"),
                         fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     )
                 }
-                if (subActive) {
+                if (canStart) {
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = {
@@ -476,7 +477,7 @@ private fun HomeTab(
                         )
                     }
                 }
-                if (!running && !subActive) {
+                if (!running && !canStart) {
                     Spacer(Modifier.height(6.dp))
                     Text(I18n.t("이 앱은 월 구독 후에만 자막이 켜집니다. (설치만으로는 동작하지 않아요)"), fontSize = 11.5.sp, color = Muted)
                 }
@@ -800,7 +801,6 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             }
         }
 
-        if (BuildConfig.DEBUG) {
         Spacer(Modifier.height(14.dp))
         SettingCard(I18n.t("번역 엔진")) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -809,7 +809,12 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
                     else Billing.lastMessage = I18n.t("먼저 홈 탭에서 월 구독을 시작해 주세요.")
                 }
                 Spacer(Modifier.width(10.dp))
-                EngineChip(I18n.t("내 LLM 키"), settings.useMode == "own", Modifier.weight(1f)) {
+                Spacer(Modifier.width(10.dp))
+                EngineChip(I18n.t("크레딧 키"), settings.useMode == "credit", Modifier.weight(1f)) {
+                    save(settings.copy(useMode = "credit"))
+                }
+                Spacer(Modifier.width(10.dp))
+                EngineChip(I18n.t("내 API 키"), settings.useMode == "own", Modifier.weight(1f)) {
                     save(settings.copy(useMode = "own"))
                 }
             }
@@ -819,7 +824,11 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
                     if (settings.subActive) I18n.t("AI 구독 연결됨") else I18n.t("구독이 비활성 상태입니다. 홈 탭에서 구독을 시작하거나 상태를 새로고침하세요."),
                     fontSize = 12.5.sp, color = if (settings.subActive) Green else Amber,
                 )
+            } else if (settings.useMode == "credit") {
+                CreditKeySection(settings) { save(it) }
             } else {
+                Text(I18n.t("자기 API 키를 직접 연결합니다. 구매 사이트 크레딧 키(ytk_)는 위 '크레딧 키' 탭에 넣으세요."), fontSize = 12.sp, color = Muted)
+                Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PresetChip("OpenCode Go") { save(settings.copy(apiUrl = "https://opencode.ai/inference/go/openai/v1", model = "deepseek-v4.1-flash")) }
                     PresetChip("OpenAI") { save(settings.copy(apiUrl = "https://api.openai.com/v1", model = "gpt-4o-mini")) }
@@ -833,8 +842,8 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
-                    value = settings.apiKey, onValueChange = { save(settings.copy(apiKey = it)) },
-                    label = { Text(I18n.t("API 키")) }, singleLine = true,
+                    value = settings.apiKey, onValueChange = { save(settings.copy(apiKey = it, useMode = if (it.isBlank()) settings.useMode else if (it.trim().startsWith("ytk_")) "credit" else "own")) },
+                    label = { Text(I18n.t("내 API 키")) }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
@@ -847,7 +856,6 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
                 )
                 Text(I18n.t("내 키는 이 휴대폰에만 저장되며, 번역 요청은 입력한 서버로만 전송됩니다."), fontSize = 11.5.sp, color = Muted)
             }
-        }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -863,6 +871,66 @@ private fun SettingsTab(ctx: Context, settings: SubSettings, save: (SubSettings)
             }
         }
         Spacer(Modifier.height(28.dp))
+    }
+}
+
+
+@Composable
+private fun CreditKeySection(settings: SubSettings, save: (SubSettings) -> Unit) {
+    val ctx = LocalContext.current
+    var usage by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    val key = settings.creditKey.trim()
+    fun checkUsage() {
+        if (key.isBlank() || checking) return
+        checking = true
+        usage = I18n.t("사용량 조회 중…")
+        Thread {
+            val msg = try {
+                val conn = java.net.URL(SubSettings.PROXY_BASE + "/api/me").openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 10000; conn.readTimeout = 10000
+                conn.setRequestProperty("Authorization", "Bearer $key")
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.readText() ?: ""
+                val o = org.json.JSONObject(body)
+                if (code !in 200..299) {
+                    o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: (I18n.t("조회 실패") + " (HTTP $code)")
+                } else if (o.optBoolean("unlimited")) {
+                    I18n.t("무한사용 키") + " · " + I18n.t("사용 토큰") + " " +
+                        String.format("%,d", o.optLong("tokens"))
+                } else {
+                    I18n.t("잔액") + " " + String.format("%,d", o.optLong("credits")) + " " + I18n.t("크레딧") +
+                        " · " + I18n.t("사용 토큰") + " " + String.format("%,d", o.optLong("tokens")) +
+                        " · " + I18n.t("사용 크레딧") + " " + String.format("%,d", o.optLong("totalSpent"))
+                }
+            } catch (e: Throwable) { I18n.t("조회 실패") + ": " + (e.message ?: "") }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { usage = msg; checking = false }
+        }.start()
+    }
+    LaunchedEffect(key) { if (key.startsWith("ytk_")) checkUsage() }
+    Text(I18n.t("구매 사이트에서 크레딧을 사면 이메일로 ytk_ 키가 옵니다. 그 키를 여기 넣으세요."), fontSize = 12.sp, color = Muted)
+    Spacer(Modifier.height(6.dp))
+    OutlinedButton(
+        onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SubSettings.PROXY_BASE + "/buy"))) },
+        shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+    ) { Text(I18n.t("크레딧 구매 사이트 열기")) }
+    Spacer(Modifier.height(6.dp))
+    OutlinedTextField(
+        value = settings.creditKey, onValueChange = { save(settings.copy(creditKey = it, useMode = if (it.isBlank()) settings.useMode else "credit")) },
+        label = { Text(I18n.t("크레딧 키 (ytk_…)")) }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+    )
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(usage.ifBlank { I18n.t("키를 넣으면 잔액·사용량이 표시됩니다.") },
+            fontSize = 12.5.sp, color = Muted, modifier = Modifier.weight(1f))
+        TextButton(onClick = { checkUsage() }, enabled = key.isNotBlank() && !checking) {
+            Text(I18n.t("사용량 새로고침"), fontSize = 12.5.sp)
+        }
     }
 }
 

@@ -559,8 +559,8 @@ class YtSubService : Service() {
         videoId = vid
         resolvedDurMs = info.lengthSeconds * 1000L
         rememberVid(vid, info.lengthSeconds, info.author)
-        if (!settings.subActive) {
-            val msg = I18n.t("구독이 필요합니다 · 홈 탭에서 월 구독을 시작해 주세요")
+        if (!settings.canStart()) {
+            val msg = I18n.t("구독·크레딧 키·내 API 키 중 하나가 필요합니다 · 설정에서 확인해 주세요")
             notifyStatus(msg); SettingsStore.setStatus(this, msg, title, "")
             return
         }
