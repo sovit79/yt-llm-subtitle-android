@@ -5,6 +5,12 @@
 유튜브 **앱**으로 영상을 보면서, 번역한 자막을 **화면 위에 오버레이**로 띄워 주는 안드로이드 앱입니다.
 크롬 확장 [`yt-llm-subtitle`](https://github.com/sovit79/yt-llm-subtitle)의 안드로이드 버전입니다.
 
+## 설치
+
+[**Google Play 내부 테스트로 설치하기 →**](https://play.google.com/apps/testing/kr.yonglong.ytllmsubtitle?utm_source=github&utm_medium=readme&utm_campaign=yt-llm-subtitle-android&utm_content=readme_install_play) — **정식 출시 전이라 지금은 테스트 참여 후 설치**합니다(참여 페이지에서 같은 Google 계정으로 등록 → Play에서 설치).
+테스터가 아니면 [**v1.0.7 APK 직접 설치**](https://github.com/sovit79/yt-llm-subtitle-android/releases/download/v1.0.7/app-release.apk) — GitHub 릴리스 자산(약 22MB).
+⚠️ **월 구독(₩2,900)이 활성 상태여야 번역이 열립니다.** 원본 자막(자동 자막 포함)이 없는 영상과 라이브는 번역할 수 없습니다 → [알려진 제한](#알려진-제한)
+
 - **오버레이 자막** — 유튜브 앱 위에 번역 자막을 띄우고, 손가락으로 끌어서 위치를 옮길 수 있습니다(세로/가로 위치 따로 저장). 화면 오른쪽의 `자막` 버튼도 끌어서 옮길 수 있고, 화면 아래로 끌어 내리면 자막이 꺼집니다
 - **47개 언어** — 번역 대상 언어를 고르거나 "기기 언어로 자동"으로 두면 폰 언어로 번역합니다. **앱 UI는 46개 언어**(설정 → 앱 언어에서 선택, 기기 언어 자동)
 - **월 구독 무제한** — Google Play 월 구독(₩2,900) 하나로 OpenCode 최신 모델을 무제한 사용. API 키 발급·관리 불필요
@@ -48,7 +54,9 @@
 - 앱이 Play 결제의 `purchaseToken`을 Worker로 보내면, Worker가 Play Developer API(`purchases.subscriptionsv2`)로 구독이 활성인지 확인하고 통과시키면 번역을 중계합니다.
 - Worker 소스는 [`proxy/`](proxy/)에 있습니다. 직접 쓰려면 본인 Worker를 만들고 `OPENCODE_API_KEY`·`GOOGLE_SERVICE_ACCOUNT_JSON`(Play 서비스 계정) 시크릿을 넣으면 됩니다.
 
-## 설치·빌드
+## 개발자용 설치·빌드
+
+스토어/APK 설치가 아닌 직접 빌드로 쓸 때만:
 
 요구: Android Studio(또는 Android SDK 36 + JDK 17). `minSdk 29`, `targetSdk 36`.
 
