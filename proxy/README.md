@@ -10,7 +10,7 @@ AI 자막 리번역 Android 앱이 쓰는 Cloudflare Worker입니다. 앱은 Ope
 | `VERCEL_AI_GATEWAY_KEY` | secret | Vercel AI Gateway 폴백 키 (워커 전용, Hermes용 키와 별도). OpenCode가 429/402(한도 소진)일 때 `deepseek/deepseek-v4.1-flash` @ `https://ai-gateway.vercel.sh/v1/chat/completions`로 자동 폴백. 없으면 폴백 비활성(기존 동작). 선택 var: `VERCEL_AI_GATEWAY_BASE`, `VERCEL_FALLBACK_MODEL` |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | secret | Play Developer API 서비스 계정 JSON (구독 검증용) |
 | `DEV_TEST_TOKEN` | secret | (선택) 개발용 테스트 토큰. `ENABLE_DEV_TOKEN=0` 이면 무시 |
-| `PACKAGE_NAME` | var | `com.sovit.ytllmsubtitle` |
+| `PACKAGE_NAME` | var | `kr.yonglong.ytllmsubtitle` |
 | `OPENCODE_BASE` | var | `https://opencode.ai/inference/go/openai/v1/chat/completions` |
 | `DEFAULT_MODEL` / `ALLOWED_MODELS` | var | `deepseek-v4.1-flash` |
 | `ENABLE_DEV_TOKEN` | var | `1`이면 DEV_TEST_TOKEN 허용 (배포 빌드에선 `0`) |
@@ -68,3 +68,7 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 다국어: `src/i18n.js` + `src/i18n-data.js`(47개 로케일). 확장 `i18n-data.js`의 기존 번역(앱명·서버명·문의/환불·복사 등)을 재사용하고 나머지 UI 문구는 `tools/gen-i18n.py`로 생성. `html lang`/`dir`(ar·he·fa·ur=RTL) 반영.
 
 보안 메모: 라이선스 키는 `ytk_`+160비트 랜덤, DB에는 SHA-256 해시만 저장. 주문 ID는 144비트 랜덤. 웹훅은 상수시간 비교 + 금액·통화·주문 대조 + 제공자 ref 멱등. PayPal IPN은 원문 역전송 검증 없이는 거부. 페이로드 크기 제한(체크아웃 2KB, 웹훅 32KB), 주문 생성 IP 레이트리밋, 충전 페이지 CSP `default-src 'none'`.
+
+## 배포 정본
+
+2027-01-01(T2838): Worker 배포 정본은 이 저장소 `proxy/`입니다(wrangler.toml·tests·README). 소스 최신본은 모노레포 `yt-llm-subtitle/proxy/src`에서 포트했으며, 이후 수정은 이쪽에 반영합니다. `npx wrangler deploy`는 대표 승인 후 집행.

@@ -73,6 +73,8 @@ const OPS = {
     rec.credits = Math.max(0, (rec.credits || 0) + credits);
     rec.totalGranted = (rec.totalGranted || 0) + credits;
     rec.lastGrantAt = now();
+    if (p.unlimited) rec.unlimited = true;
+    if (p.keyEnc && typeof p.keyEnc === "object" && p.keyEnc.iv && p.keyEnc.ct) rec.keyEnc = { iv: String(p.keyEnc.iv).slice(0, 64), ct: String(p.keyEnc.ct).slice(0, 256) };
     if (p.note) rec.lastNote = String(p.note).slice(0, 80);
     await put(store, key, rec);
     return { ok: true, created, license: rec };
@@ -89,12 +91,14 @@ const OPS = {
     const rec = await get(store, key);
     if (!rec) return { ok: false, error: "not_found" };
     if (rec.disabled) return { ok: false, error: "disabled" };
-    rec.credits = Math.max(0, (rec.credits || 0) - charge);
-    rec.totalSpent = (rec.totalSpent || 0) + charge;
+    const charged = rec.unlimited ? 0 : charge;
+    rec.credits = Math.max(0, (rec.credits || 0) - charged);
+    rec.totalSpent = (rec.totalSpent || 0) + charged;
     rec.tokens = (rec.tokens || 0) + tokens;
+    rec.usageCount = (rec.usageCount || 0) + 1;
     rec.lastUsedAt = now();
     await put(store, key, rec);
-    return { ok: true, credits: rec.credits, charged: charge };
+    return { ok: true, credits: rec.credits, charged, unlimited: !!rec.unlimited };
   },
 
   async license_disable(store, p) {
@@ -135,17 +139,113 @@ const OPS = {
   // Admin listing: newest first, capped so the DO response stays small.
   async order_list(store, p) {
     const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 100, 1), 500);
+    const offset = Math.min(Math.max(Math.floor(Number(p.offset)) || 0, 0), 100000);
+    const status = typeof p.status === "string" ? p.status.slice(0, 24) : "";
     const map = await store.state.storage.list({ prefix: "ord:", limit: 1000 });
     const orders = [];
     for (const v of map.values()) {
       if (!v || typeof v !== "object") continue;
+      if (status && v.status !== status) continue;
       const o = { ...v };
       delete o.licenseEnc;
       o.utm = normalizeUtm(v.utm);
       orders.push(o);
     }
     orders.sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
-    return { ok: true, orders: orders.slice(0, limit), total: orders.length };
+    return { ok: true, orders: orders.slice(offset, offset + limit), total: orders.length, limit, offset };
+  },
+
+  // Admin hard-delete of an order record. License/credits are untouched.
+  async order_delete(store, p) {
+    if (typeof p.id !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(p.id)) return { ok: false, error: "bad_id" };
+    const key = "ord:" + p.id;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    await store.state.storage.delete(key);
+    const recent = (await get(store, "recent")) || [];
+    const ri = recent.indexOf(p.id);
+    if (ri >= 0) { recent.splice(ri, 1); await put(store, "recent", recent); }
+    if (rec.emailHash) {
+      const mapKey = "eml:" + rec.emailHash;
+      const ids = (await get(store, mapKey)) || [];
+      const ii = ids.indexOf(p.id);
+      if (ii >= 0) { ids.splice(ii, 1); await put(store, mapKey, ids); }
+    }
+    return { ok: true, deleted: p.id, status: rec.status || "" };
+  },
+
+  // Admin bulk delete by status (e.g. clearing test pending orders).
+  async order_delete_bulk(store, p) {
+    const status = typeof p.status === "string" ? p.status.slice(0, 24) : "";
+    if (!status) return { ok: false, error: "bad_status" };
+    const map = await store.state.storage.list({ prefix: "ord:", limit: 1000 });
+    let deleted = 0;
+    const deletedIds = new Set();
+    for (const [key, v] of map) {
+      if (!v || v.status !== status) continue;
+      await store.state.storage.delete(key);
+      deleted++;
+      deletedIds.add(v.id);
+      if (v.emailHash) {
+        const mapKey = "eml:" + v.emailHash;
+        const ids = (await get(store, mapKey)) || [];
+        const kept = ids.filter((x) => x !== v.id);
+        if (kept.length !== ids.length) await put(store, mapKey, kept);
+      }
+    }
+    if (deletedIds.size) {
+      const recent = (await get(store, "recent")) || [];
+      await put(store, "recent", recent.filter((x) => !deletedIds.has(x)));
+    }
+    return { ok: true, deleted, status };
+  },
+
+  // The single admin unlimited-use license, if it exists yet.
+  async unlimited_get(store, p) {
+    const map = await store.state.storage.list({ prefix: "lic:" });
+    for (const [, l] of map) {
+      if (l && l.unlimited && !l.disabled) return { ok: true, license: l };
+    }
+    return { ok: true, license: null };
+  },
+
+  // Per-call usage log (where/when each license was used).
+  async usage_log(store, p) {
+    const ts = now();
+    const rec = {
+      ts,
+      hash: typeof p.hash === "string" ? p.hash.slice(0, 64) : "",
+      id: typeof p.hash === "string" ? p.hash.slice(0, 10) : "",
+      email: String(p.email || "").slice(0, 120),
+      unlimited: !!p.unlimited,
+      model: String(p.model || "").slice(0, 80),
+      tokens: Math.max(0, Math.floor(Number(p.tokens) || 0)),
+      charge: Math.max(0, Math.floor(Number(p.charge) || 0)),
+      chars: Math.max(0, Math.floor(Number(p.chars) || 0)),
+      ip: String(p.ip || "").slice(0, 64),
+      country: String(p.country || "").slice(0, 8),
+      ua: String(p.ua || "").slice(0, 160),
+      src: String(p.src || "").slice(0, 24),
+      fallback: !!p.fallback,
+    };
+    const key = "use:" + String(ts).padStart(14, "0") + ":" + Math.random().toString(36).slice(2, 10);
+    await put(store, key, rec);
+    return { ok: true };
+  },
+
+  async usage_list(store, p) {
+    const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 20, 1), 200);
+    const offset = Math.min(Math.max(Math.floor(Number(p.offset)) || 0, 0), 100000);
+    const hash = typeof p.hash === "string" && /^[0-9a-f]{64}$/.test(p.hash) ? p.hash : "";
+    const map = await store.state.storage.list({ prefix: "use:" });
+    const rows = [];
+    for (const [, v] of map) {
+      if (!v || typeof v !== "object") continue;
+      if (hash && v.hash !== hash) continue;
+      rows.push(v);
+    }
+    rows.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    return { ok: true, usage: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
   },
 
   async order_update(store, p) {
@@ -311,6 +411,32 @@ const OPS = {
       if (l.disabled) disabled++;
     }
     return { ok: true, stats: { totalOrders, byStatus, revenue, revenue30, refunded, paidCount, creditsGranted, licenses, creditsLeft, creditsSpent, tokens, disabled } };
+  },
+
+  // ---- admin AI upstream settings --------------------------------------
+  // One record ("ai:settings"): { baseUrl, model, apiKeyEnc:{iv,ct}, updatedAt }.
+  // The API key is stored AES-GCM encrypted by the caller (index.js); the
+  // plaintext never reaches the Store and is never returned to the admin UI.
+  async settings_get(store) {
+    return { ok: true, settings: await get(store, "ai:settings") };
+  },
+
+  // Merge semantics: only non-empty fields overwrite, so saving with a blank
+  // API key field keeps the stored key. reset:true clears back to env vars.
+  async settings_set(store, p) {
+    if (p.reset) {
+      await store.state.storage.delete("ai:settings");
+      return { ok: true, settings: null };
+    }
+    const rec = (await get(store, "ai:settings")) || {};
+    if (typeof p.baseUrl === "string" && p.baseUrl.trim()) rec.baseUrl = p.baseUrl.trim().slice(0, 300);
+    if (typeof p.model === "string" && p.model.trim()) rec.model = p.model.trim().slice(0, 120);
+    if (p.apiKeyEnc && typeof p.apiKeyEnc === "object" && p.apiKeyEnc.iv && p.apiKeyEnc.ct) {
+      rec.apiKeyEnc = { iv: String(p.apiKeyEnc.iv).slice(0, 64), ct: String(p.apiKeyEnc.ct).slice(0, 1024) };
+    }
+    rec.updatedAt = now();
+    await put(store, "ai:settings", rec);
+    return { ok: true, settings: rec };
   },
 
   // ---- rate limiting ----------------------------------------------------

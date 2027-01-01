@@ -22,6 +22,9 @@ input:focus{border-color:var(--acc)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .msg{font-size:13px;min-height:18px;margin-top:8px}
 .msg.err{color:var(--err)}
+.pager{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+.keybox{word-break:break-all;background:#0d1116;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.keybox code{color:#dbe8ff;font-size:13px}
 .msg.ok{color:var(--ok)}
 .hide{display:none!important}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
@@ -43,6 +46,9 @@ td.mono,span.mono,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospac
 .buyer .keys{font-size:12.5px;color:var(--mut);margin-top:6px;word-break:break-all}
 .buyer .keys code{color:#dbe8ff}
 .buyer .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center}
+.field{display:block;margin-top:10px}
+.field span{display:block;font-size:12.5px;color:var(--mut);margin-bottom:4px}
+.field input{width:100%}
 #pw{min-width:240px}
 #buyerEmail{min-width:260px}
 #addCr{width:130px;padding:6px 8px}
@@ -64,7 +70,7 @@ export function adminHtml() {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>AI 자막 리번역 · 관리자</title>
-<link rel="stylesheet" href="/admin.css">
+<link rel="stylesheet" href="/admin.css?v=4">
 </head>
 <body>
 <div class="wrap">
@@ -95,6 +101,23 @@ export function adminHtml() {
     </section>
 
     <section class="card">
+      <h2>AI 서버</h2>
+      <div id="aiCurrent" class="muted">불러오는 중…</div>
+      <label class="field"><span>Base URL (예: https://amr-link.open-design.ai/v1)</span>
+        <input id="aiBase" type="text" placeholder="https://…/v1" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>모델</span>
+        <input id="aiModel" type="text" placeholder="deepseek-v4.1-flash-1214" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>API 키 (비워 두면 기존 키 유지)</span>
+        <input id="aiKey" type="password" placeholder="" autocomplete="new-password"></label>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="aiSaveBtn" type="button">저장</button>
+        <button class="btn sec" id="aiTestBtn" type="button">연결 테스트</button>
+        <button class="btn sec" id="aiResetBtn" type="button">기본값(env)으로 되돌리기</button>
+      </div>
+      <div class="msg" id="aiMsg"></div>
+    </section>
+
+    <section class="card">
       <h2>구매자 찾기</h2>
       <div class="row">
         <input id="buyerEmail" type="email" placeholder="구매자 이메일" autocomplete="off">
@@ -106,7 +129,27 @@ export function adminHtml() {
     </section>
 
     <section class="card">
-      <h2>주문 목록 <small class="muted">(최근 100건)</small></h2>
+      <h2>무한사용 키</h2>
+      <div id="unlimitedBox" class="muted">불러오는 중…</div>
+      <div class="msg" id="unlimitedMsg"></div>
+    </section>
+
+    <section class="card">
+      <h2>사용내역 <small class="muted" id="usageTotal"></small></h2>
+      <div class="scrollx"><table class="resp" id="usageTable">
+        <thead><tr><th>시각</th><th>키/이메일</th><th>모델</th><th>토큰</th><th>차감</th><th>글자수</th><th>IP</th><th>국가</th><th>접속</th></tr></thead>
+        <tbody id="usageBody"></tbody>
+      </table></div>
+      <div class="pager">
+        <button class="btn sec sm" id="usagePrev" type="button">이전</button>
+        <span class="muted" id="usagePage"></span>
+        <button class="btn sec sm" id="usageNext" type="button">다음</button>
+      </div>
+      <div class="msg" id="usageMsg"></div>
+    </section>
+
+    <section class="card">
+      <h2>주문 목록 <small class="muted" id="ordersTotal"></small></h2>
       <div class="row mb8">
         <select id="statusFilter">
           <option value="">전체 상태</option>
@@ -115,16 +158,22 @@ export function adminHtml() {
           <option value="refunded">refunded</option>
           <option value="canceled">canceled</option>
         </select>
+        <button class="btn danger sm" id="deletePendingBtn" type="button">pending 일괄 삭제</button>
       </div>
       <div class="scrollx"><table class="resp" id="ordersTable">
         <thead><tr><th>시각</th><th>주문</th><th>이메일</th><th>플랜</th><th>금액</th><th>크레딧</th><th>상태</th><th>작업</th></tr></thead>
         <tbody id="ordersBody"></tbody>
       </table></div>
+      <div class="pager">
+        <button class="btn sec sm" id="ordersPrev" type="button">이전</button>
+        <span class="muted" id="ordersPage"></span>
+        <button class="btn sec sm" id="ordersNext" type="button">다음</button>
+      </div>
       <div class="msg" id="ordersMsg"></div>
     </section>
   </div>
 </div>
-<script src="/admin.js"></script>
+<script src="/admin.js?v=4"></script>
 </body>
 </html>`;
 }
@@ -184,8 +233,7 @@ export function adminJs() {
 
   function renderOrders(orders) {
     var body = document.getElementById("ordersBody");
-    var filter = document.getElementById("statusFilter").value;
-    var list = (orders || []).filter(function (o) { return !filter || o.status === filter; });
+    var list = orders || [];
     if (!list.length) { body.innerHTML = '<tr><td colspan="8" class="muted">주문이 없습니다.</td></tr>'; return; }
     body.innerHTML = list.map(function (o) {
       return "<tr>" +
@@ -196,7 +244,8 @@ export function adminJs() {
         "<td>" + esc(money(o.amount, o.currency)) + "</td>" +
         "<td>" + Number(o.credits || 0).toLocaleString("ko-KR") + "</td>" +
         '<td><span class="st ' + esc(o.status) + '">' + esc(o.status) + "</span></td>" +
-        '<td><button class="btn sec sm" data-act="mail" data-id="' + esc(o.id) + '" type="button">키 메일 재발송</button></td>' +
+        '<td><button class="btn sec sm" data-act="mail" data-id="' + esc(o.id) + '" type="button">키 메일 재발송</button> ' +
+        '<button class="btn danger sm" data-act="del" data-id="' + esc(o.id) + '" type="button">삭제</button></td>' +
         "</tr>";
     }).join("");
   }
@@ -250,15 +299,123 @@ export function adminJs() {
     });
   }
 
-  var allOrders = [];
-  function loadAll() {
-    api("stats", {}).then(function (r) { if (r.ok) renderStats(r.data.stats); else msg(document.getElementById("statsMsg"), (r.data.error && r.data.error.message) || "통계를 불러오지 못했습니다.", "err"); });
-    api("orders", { limit: 100 }).then(function (r) {
+  var PAGE = 20;
+  var ordersOffset = 0, ordersTotal = 0;
+  var usageOffset = 0, usageTotal = 0;
+
+  function pager(prefix, offset, total) {
+    var page = Math.floor(offset / PAGE) + 1;
+    var pages = Math.max(1, Math.ceil(total / PAGE));
+    document.getElementById(prefix + "Page").textContent = page + " / " + pages + " 페이지";
+    document.getElementById(prefix + "Prev").disabled = offset <= 0;
+    document.getElementById(prefix + "Next").disabled = offset + PAGE >= total;
+  }
+
+  function loadOrders() {
+    var filter = document.getElementById("statusFilter").value;
+    api("orders", { limit: PAGE, offset: ordersOffset, status: filter }).then(function (r) {
       if (!r.ok) { msg(document.getElementById("ordersMsg"), (r.data.error && r.data.error.message) || "주문을 불러오지 못했습니다.", "err"); return; }
-      allOrders = r.data.orders || [];
-      renderOrders(allOrders);
+      ordersTotal = r.data.total || 0;
+      if (ordersOffset > 0 && ordersOffset >= ordersTotal) { ordersOffset = Math.max(0, ordersOffset - PAGE); loadOrders(); return; }
+      renderOrders(r.data.orders || []);
+      document.getElementById("ordersTotal").textContent = "(총 " + ordersTotal.toLocaleString("ko-KR") + "건)";
+      pager("orders", ordersOffset, ordersTotal);
       msg(document.getElementById("ordersMsg"), "", "");
     });
+  }
+
+  function loadUsage() {
+    api("usage", { limit: PAGE, offset: usageOffset }).then(function (r) {
+      var body = document.getElementById("usageBody");
+      if (!r.ok) { msg(document.getElementById("usageMsg"), (r.data.error && r.data.error.message) || "사용내역을 불러오지 못했습니다.", "err"); return; }
+      usageTotal = r.data.total || 0;
+      var rows = r.data.usage || [];
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="9" class="muted">아직 사용내역이 없습니다. 배포 이후 번역부터 기록됩니다.</td></tr>';
+      } else {
+        body.innerHTML = rows.map(function (u) {
+          var who = (u.unlimited ? "무한 " : "") + (u.email || u.id || "");
+          return "<tr>" +
+            "<td>" + esc(fmtTime(u.ts)) + "</td>" +
+            '<td class="mono">' + esc(who) + "</td>" +
+            "<td>" + esc(u.model) + (u.fallback ? " (폴백)" : "") + "</td>" +
+            "<td>" + Number(u.tokens || 0).toLocaleString("ko-KR") + "</td>" +
+            "<td>" + (u.unlimited ? "무한" : Number(u.charge || 0).toLocaleString("ko-KR")) + "</td>" +
+            "<td>" + Number(u.chars || 0).toLocaleString("ko-KR") + "</td>" +
+            '<td class="mono">' + esc(u.ip || "") + "</td>" +
+            "<td>" + esc(u.country || "") + "</td>" +
+            "<td>" + esc(u.src || "") + "</td>" +
+            "</tr>";
+        }).join("");
+      }
+      document.getElementById("usageTotal").textContent = "(총 " + usageTotal.toLocaleString("ko-KR") + "건)";
+      pager("usage", usageOffset, usageTotal);
+      msg(document.getElementById("usageMsg"), "", "");
+    });
+  }
+
+  function loadUnlimited() {
+    api("unlimited", { create: true }).then(function (r) {
+      var box = document.getElementById("unlimitedBox");
+      if (!r.ok || !r.data.found) {
+        box.textContent = "무한사용 키를 불러오지 못했습니다.";
+        msg(document.getElementById("unlimitedMsg"), (r.data.error && r.data.error.message) || "", "err");
+        return;
+      }
+      var lic = r.data.license || {};
+      box.innerHTML =
+        '<div class="keybox"><code id="unlimitedKey">' + esc(r.data.key || "(키 복호화 실패)") + "</code></div>" +
+        '<div class="row" style="margin-top:8px">' +
+        '<button class="btn sm" id="copyUnlimited" type="button">복사</button>' +
+        '<span class="muted">크레딧 차감 없이 무제한 · 사용 ' + Number(lic.usageCount || 0).toLocaleString("ko-KR") + "회 · 토큰 " +
+        Number(lic.tokens || 0).toLocaleString("ko-KR") + (lic.lastUsedAt ? " · 마지막 사용 " + esc(fmtTime(lic.lastUsedAt)) : "") +
+        (lic.disabled ? ' · <span class="err">비활성</span>' : "") + "</span></div>";
+      var btn = document.getElementById("copyUnlimited");
+      if (btn) btn.addEventListener("click", function () {
+        var k = document.getElementById("unlimitedKey").textContent;
+        if (navigator.clipboard) navigator.clipboard.writeText(k);
+        btn.textContent = "복사됨";
+        setTimeout(function () { btn.textContent = "복사"; }, 2000);
+      });
+      if (r.data.created) msg(document.getElementById("unlimitedMsg"), "무한사용 키를 새로 발급했습니다.", "ok");
+    });
+  }
+
+  function renderAiSettings(s) {
+    if (!s) return;
+    document.getElementById("aiBase").value = s.baseUrl || "";
+    document.getElementById("aiModel").value = s.model || "";
+    var keyInput = document.getElementById("aiKey");
+    keyInput.value = "";
+    keyInput.placeholder = s.apiKeySet ? "설정됨 (" + (s.keySource === "admin" ? "admin 저장 키" : "env 키") + ") — 바꿀 때만 입력" : "미설정 — 키를 입력하세요";
+    document.getElementById("aiCurrent").innerHTML =
+      "현재 적용: <code>" + esc(s.baseUrl || "") + "</code> · 모델 <code>" + esc(s.model || "") + "</code> · API 키 " +
+      (s.apiKeySet ? "설정됨" : '<span class="err">미설정</span>') +
+      " · 출처 " + (s.source === "admin" ? "admin 설정" : "기본값(env)") +
+      (s.updatedAt ? " · 수정 " + esc(fmtTime(s.updatedAt)) : "");
+  }
+
+  function loadAiSettings() {
+    api("settings_get", {}).then(function (r) {
+      if (r.ok) renderAiSettings(r.data.settings);
+      else msg(document.getElementById("aiMsg"), (r.data.error && r.data.error.message) || "AI 서버 설정을 불러오지 못했습니다.", "err");
+    });
+  }
+
+  function aiForm() {
+    return {
+      baseUrl: document.getElementById("aiBase").value.trim(),
+      model: document.getElementById("aiModel").value.trim(),
+      apiKey: document.getElementById("aiKey").value.trim(),
+    };
+  }
+
+  function loadAll() {
+    api("stats", {}).then(function (r) { if (r.ok) renderStats(r.data.stats); else msg(document.getElementById("statsMsg"), (r.data.error && r.data.error.message) || "통계를 불러오지 못했습니다.", "err"); });
+    loadAiSettings();
+    loadUnlimited();
+    loadUsage();
+    loadOrders();
   }
 
   function enterApp() {
@@ -293,7 +450,75 @@ export function adminJs() {
     pwInput.value = "";
   });
   document.getElementById("reloadBtn").addEventListener("click", loadAll);
-  document.getElementById("statusFilter").addEventListener("change", function () { renderOrders(allOrders); });
+  document.getElementById("aiSaveBtn").addEventListener("click", function () {
+    var btn = document.getElementById("aiSaveBtn");
+    var m = document.getElementById("aiMsg");
+    btn.disabled = true;
+    msg(m, "저장 중…", "");
+    api("settings_set", aiForm()).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) { renderAiSettings(r.data.settings); msg(m, "저장 완료. 다음 번역부터 이 서버를 사용합니다.", "ok"); }
+      else msg(m, (r.data.error && r.data.error.message) || "저장 실패", "err");
+    }).catch(function () { btn.disabled = false; msg(m, "서버에 연결하지 못했습니다.", "err"); });
+  });
+  document.getElementById("aiTestBtn").addEventListener("click", function () {
+    var btn = document.getElementById("aiTestBtn");
+    var m = document.getElementById("aiMsg");
+    btn.disabled = true;
+    msg(m, "연결 테스트 중…", "");
+    api("settings_test", aiForm()).then(function (r) {
+      btn.disabled = false;
+      var d = r.data || {};
+      if (d.ok) msg(m, "연결 성공 · HTTP " + d.status + " · " + d.elapsedMs + "ms · 모델 " + (d.model || ""), "ok");
+      else msg(m, "연결 실패 · " + ((d.error && d.error.message) || ("HTTP " + (d.status || r.status))) + (d.elapsedMs ? " · " + d.elapsedMs + "ms" : ""), "err");
+    }).catch(function () { btn.disabled = false; msg(m, "서버에 연결하지 못했습니다.", "err"); });
+  });
+  document.getElementById("aiResetBtn").addEventListener("click", function () {
+    var btn = document.getElementById("aiResetBtn");
+    var m = document.getElementById("aiMsg");
+    if (btn.getAttribute("data-armed") !== "1") {
+      btn.setAttribute("data-armed", "1");
+      btn.textContent = "정말 기본값으로? 한 번 더 클릭";
+      setTimeout(function () { btn.removeAttribute("data-armed"); btn.textContent = "기본값(env)으로 되돌리기"; }, 4000);
+      return;
+    }
+    btn.removeAttribute("data-armed");
+    btn.textContent = "기본값(env)으로 되돌리기";
+    btn.disabled = true;
+    api("settings_set", { reset: true }).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) { renderAiSettings(r.data.settings); msg(m, "기본값(env)으로 되돌렸습니다.", "ok"); }
+      else msg(m, (r.data.error && r.data.error.message) || "실패", "err");
+    }).catch(function () { btn.disabled = false; msg(m, "서버에 연결하지 못했습니다.", "err"); });
+  });
+  document.getElementById("statusFilter").addEventListener("change", function () { ordersOffset = 0; loadOrders(); });
+  document.getElementById("deletePendingBtn").addEventListener("click", function () {
+    var btn = document.getElementById("deletePendingBtn");
+    if (btn.getAttribute("data-armed") !== "1") {
+      btn.setAttribute("data-armed", "1");
+      btn.textContent = "정말 전부 삭제? 한 번 더 클릭";
+      setTimeout(function () { btn.removeAttribute("data-armed"); btn.textContent = "pending 일괄 삭제"; }, 4000);
+      return;
+    }
+    btn.removeAttribute("data-armed");
+    btn.textContent = "pending 일괄 삭제";
+    btn.disabled = true;
+    api("order_delete_bulk", { status: "pending" }).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) {
+        ordersOffset = 0;
+        msg(document.getElementById("ordersMsg"), "pending 주문 " + (r.data.deleted || 0) + "건 삭제 완료", "ok");
+        loadOrders();
+        api("stats", {}).then(function (s) { if (s.ok) renderStats(s.data.stats); });
+      } else {
+        msg(document.getElementById("ordersMsg"), (r.data.error && r.data.error.message) || "삭제 실패", "err");
+      }
+    });
+  });
+  document.getElementById("ordersPrev").addEventListener("click", function () { ordersOffset = Math.max(0, ordersOffset - PAGE); loadOrders(); });
+  document.getElementById("ordersNext").addEventListener("click", function () { ordersOffset += PAGE; loadOrders(); });
+  document.getElementById("usagePrev").addEventListener("click", function () { usageOffset = Math.max(0, usageOffset - PAGE); loadUsage(); });
+  document.getElementById("usageNext").addEventListener("click", function () { usageOffset += PAGE; loadUsage(); });
   document.getElementById("buyerSearchBtn").addEventListener("click", function () {
     var em = (document.getElementById("buyerEmail").value || "").trim();
     if (!em) { msg(document.getElementById("buyerMsg"), "이메일을 입력하세요.", "err"); return; }
@@ -305,6 +530,23 @@ export function adminJs() {
     msg(document.getElementById("buyerMsg"), "", "");
   });
   document.getElementById("ordersBody").addEventListener("click", function (e) {
+    var del = e.target.closest && e.target.closest("button[data-act=del]");
+    if (del) {
+      var did = del.getAttribute("data-id");
+      if (del.getAttribute("data-armed") !== "1") {
+        del.setAttribute("data-armed", "1");
+        del.textContent = "정말 삭제?";
+        setTimeout(function () { del.removeAttribute("data-armed"); del.textContent = "삭제"; }, 4000);
+        return;
+      }
+      del.disabled = true;
+      del.textContent = "삭제 중…";
+      api("order_delete", { id: did }).then(function (r) {
+        if (r.ok) { msg(document.getElementById("ordersMsg"), "주문 " + shortId(did) + " 삭제 완료", "ok"); loadOrders(); }
+        else { del.disabled = false; msg(document.getElementById("ordersMsg"), (r.data.error && r.data.error.message) || "삭제 실패", "err"); }
+      });
+      return;
+    }
     var b = e.target.closest && e.target.closest("button[data-act=mail]");
     if (!b) return;
     var id = b.getAttribute("data-id");
