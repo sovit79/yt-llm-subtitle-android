@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect

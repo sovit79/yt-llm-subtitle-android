@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

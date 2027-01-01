@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 /**
  * Share / Chrome-extension promo strings for the app's UI languages.
@@ -7,7 +7,7 @@ package com.sovit.ytllmsubtitle
  */
 object ShareI18n {
     const val CHROME_STORE_URL = "https://chromewebstore.google.com/detail/lcnnjnpklglmiialealiahhmibmnjadf"
-    const val PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.sovit.ytllmsubtitle"
+    const val PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=kr.yonglong.ytllmsubtitle"
 
     private val T: Map<String, Map<String, String>> = mapOf(
         "af" to mapOf(
