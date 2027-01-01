@@ -92,6 +92,12 @@ const OPS = {
     if (!rec) return { ok: false, error: "not_found" };
     if (rec.disabled) return { ok: false, error: "disabled" };
     const charged = rec.unlimited ? 0 : charge;
+    // hold:true settles a reservation taken by license_hold before the upstream
+    // call: give the reserved credit back, then charge the real amount.
+    if (p.hold === true && (rec.heldCredits || 0) > 0) {
+      rec.heldCredits = rec.heldCredits - 1;
+      rec.credits = (rec.credits || 0) + 1;
+    }
     rec.credits = Math.max(0, (rec.credits || 0) - charged);
     rec.totalSpent = (rec.totalSpent || 0) + charged;
     rec.tokens = (rec.tokens || 0) + tokens;
@@ -99,6 +105,39 @@ const OPS = {
     rec.lastUsedAt = now();
     await put(store, key, rec);
     return { ok: true, credits: rec.credits, charged, unlimited: !!rec.unlimited };
+  },
+
+  // Reserve 1 credit BEFORE the upstream call (Strix 2027-01 credit race).
+  // The DO serializes these calls, so a 1-credit license can only hand out one
+  // hold; every concurrent request after that gets insufficient_credits instead
+  // of all of them passing the `credits < 1` pre-check.
+  async license_hold(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    const key = "lic:" + p.hash;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    if (rec.disabled) return { ok: false, error: "disabled" };
+    if (rec.unlimited) return { ok: true, held: 0, credits: rec.credits || 0, unlimited: true };
+    if ((rec.credits | 0) < 1) return { ok: false, error: "insufficient_credits", credits: rec.credits || 0 };
+    rec.credits = (rec.credits || 0) - 1;
+    rec.heldCredits = (rec.heldCredits || 0) + 1;
+    await put(store, key, rec);
+    return { ok: true, held: 1, credits: rec.credits, unlimited: false };
+  },
+
+  // Release a hold when the upstream call failed (the reserved credit returns).
+  async license_unhold(store, p) {
+    if (typeof p.hash !== "string" || !/^[0-9a-f]{64}$/.test(p.hash)) return { ok: false, error: "bad_hash" };
+    const key = "lic:" + p.hash;
+    const rec = await get(store, key);
+    if (!rec) return { ok: false, error: "not_found" };
+    if ((rec.heldCredits || 0) > 0) {
+      rec.heldCredits = rec.heldCredits - 1;
+      if (!rec.unlimited) rec.credits = (rec.credits || 0) + 1;
+      await put(store, key, rec);
+      return { ok: true, released: 1, credits: rec.credits };
+    }
+    return { ok: true, released: 0, credits: rec.credits || 0 };
   },
 
   async license_disable(store, p) {
@@ -450,6 +489,15 @@ const OPS = {
     rec.c += 1;
     await put(store, key, rec);
     return { ok: rec.c <= limit, count: rec.c, limit };
+  },
+  // Read-only counterpart of rl_hit: lets a handler enforce a counter it wrote
+  // on earlier failures (Strix 2027-01: admin auth failure counter was never read).
+  async rl_peek(store, p) {
+    const key = "rl:" + String(p.key || "").slice(0, 160);
+    const limit = Math.max(1, Math.min(1_000_000, Number(p.limit) || 10));
+    const rec = await get(store, key);
+    if (!rec || rec.exp < now()) return { ok: true, count: 0, limit };
+    return { ok: rec.c < limit, count: rec.c, limit };
   },
   // ---- Vercel AI Gateway fallback telemetry (2026-12-27) ----------------
   async fallback_ping(store, p) {

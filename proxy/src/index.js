@@ -393,6 +393,36 @@ async function handleChat(req, env) {
     try { await limiterStub.fetch(`https://do/release?lease=${encodeURIComponent(lease)}`); } catch (_) {}
   };
 
+  // Reserve the first credit before the upstream call (Strix 2027-01 credit
+  // race). The DO serializes license_hold, so concurrent requests on a
+  // 1-credit license can no longer all pass the pre-check above and be served.
+  // A store outage falls through (same fail-open stance as the limiter).
+  let heldCredit = false;
+  if (isLicense && !licUnlimited) {
+    try {
+      const h = await storeCall(env, "license_hold", { hash: licHash });
+      if (h && h.ok) heldCredit = Number(h.held) === 1;
+      else if (h && h.error === "insufficient_credits") {
+        await releaseLease();
+        return json(
+          {
+            error: {
+              message: `크레딧이 부족합니다. 충전하기: ${publicBase(env)}/buy`,
+              code: "insufficient_credits",
+              buyUrl: `${publicBase(env)}/buy`,
+            },
+          },
+          402
+        );
+      }
+    } catch (_) {}
+  }
+  const releaseHold = async () => {
+    if (!heldCredit) return;
+    heldCredit = false;
+    try { await storeCall(env, "license_unhold", { hash: licHash }); } catch (_) {}
+  };
+
   const allowed = (env.ALLOWED_MODELS || env.DEFAULT_MODEL || "deepseek-v4.1-flash").split(",").map((s) => s.trim()).filter(Boolean);
   // Admin-configured upstream: admin model wins. Otherwise the client's
   // model is honored when it is in the env allow-list (old behavior).
@@ -426,6 +456,7 @@ async function handleChat(req, env) {
       });
     } catch (_) {
       await releaseLease();
+      await releaseHold();
       return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
     }
   }
@@ -458,11 +489,23 @@ async function handleChat(req, env) {
       } catch (_) {}
     } catch (_) { /* 폴백 실패 시 원래 upstream 응답/오류를 그대로 반환 */ }
   }
-  if (!upstream) return json({ error: { message: "번역 서버 오류" } }, 502);
-  const upstreamText = await upstream.text();
+  if (!upstream) {
+    await releaseHold();
+    return json({ error: { message: "번역 서버 오류" } }, 502);
+  }
+  let upstreamText = "";
+  try {
+    upstreamText = await upstream.text();
+  } catch (_) {
+    // Body read failure (aborted socket etc.): without this the reserved credit
+    // would stay deducted because the throw escapes before charge/unhold.
+    await releaseHold();
+    return json({ error: { message: "번역 서버에 연결하지 못했습니다." } }, 502);
+  }
   if (!upstream.ok) {
     // Never leak provider error bodies / details to clients.
     try { console.log(JSON.stringify({ evt: "chat_fail", lic: licState, status: upstream.status, h: licHash.slice(0, 8) })); } catch (_) {}
+    await releaseHold();
     const code = upstream.status === 429 ? 429 : (upstream.status === 402 ? 402 : 502);
     return json({ error: { message: code === 429 ? "번역 서버가 붐빕니다. 잠시 후 다시 시도됩니다." : `번역 서버 오류 (upstream ${upstream.status})`, code: `upstream_${upstream.status}` } }, code);
   }
@@ -479,11 +522,15 @@ async function handleChat(req, env) {
     const rate = Number(env.CREDITS_PER_1K_TOKENS) > 0 ? Number(env.CREDITS_PER_1K_TOKENS) : 5;
     const charge = Math.max(1, Math.min(2000, Math.ceil((usageTokens / 1000) * rate)));
     try {
-      const ch = await storeCall(env, "license_charge", { hash: licHash, credits: charge, tokens: usageTokens });
-      if (ch && ch.ok) creditsLeft = ch.unlimited ? "unlimited" : ch.credits;
+      const ch = await storeCall(env, "license_charge", { hash: licHash, credits: charge, tokens: usageTokens, hold: heldCredit });  
+      if (ch && ch.ok) {
+        heldCredit = false;
+        creditsLeft = ch.unlimited ? "unlimited" : ch.credits;
+      } else await releaseHold();
       console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens, charge: licUnlimited ? 0 : charge, left: creditsLeft, h: licHash.slice(0, 8) }));
     } catch (_) {
       console.error("charge_failed", licHash.slice(0, 8));
+      await releaseHold();
     }
     try {
       await storeCall(env, "usage_log", {
@@ -694,6 +741,13 @@ async function emailPaidOrder(env, orderId, { force = false } = {}) {
   }
 }
 
+// One fixed answer for /api/key/resend, identical whether or not the email has
+// a paid order (Strix 2027-01: found/count leaked who bought credits).
+const RESEND_ANSWER = {
+  en: "If that email has a top-up, we sent its license key there. Check your inbox (and spam folder).",
+  ko: "입력한 이메일로 충전한 내역이 있으면 라이선스 키를 보내드렸습니다. 받은편지함(스팸함 포함)을 확인하세요.",
+};
+
 // POST /api/key/resend {email} — "키를 잃어버렸어요": mail the license keys bought with this email.
 async function handleKeyResend(req, env) {
   const ip = clientIp(req);
@@ -732,21 +786,18 @@ async function handleKeyResend(req, env) {
     items.push({ key, plan: o.plan, credits: o.credits, amount: o.amount, currency: o.currency, paidAt: o.paidAt || o.createdAt, createdAt: o.createdAt, id: o.id });
   }
   if (!items.length) {
-    return json({ ok: true, sent: false, found: false, message: lang === "en"
-      ? "No top-up was found for this email. Check the email address used at checkout."
-      : "이 이메일로 충전한 내역을 찾지 못했습니다. 결제할 때 입력한 이메일을 확인해 주세요." });
+    // Unauthenticated endpoint: never reveal whether this email has a paid
+    // order (Strix 2027-01 email enumeration). Answer exactly like a resend.
+    return json({ ok: true, sent: true, message: RESEND_ANSWER[lang] });
   }
   const mail = await sendKeyMail(env, { to: email, lang, items, kind: "resend" });
   if (!mail.ok) {
-    return json({ ok: false, sent: false, found: true, message: lang === "en"
-      ? "Could not send the email. Please try again later or contact sovit79@gmail.com."
-      : "메일 발송에 실패했습니다. 잠시 후 다시 시도하시거나 sovit79@gmail.com으로 문의해 주세요." }, 502);
+    console.error("key_resend_mail_failed");
+    return json({ ok: true, sent: true, message: RESEND_ANSWER[lang] });
   }
   const nowMs = Date.now();
   for (const it of items) await storeCall(env, "order_update", { id: it.id, patch: { keyResendAt: nowMs } }).catch(() => {});
-  return json({ ok: true, sent: true, found: true, count: items.length, message: lang === "en"
-    ? "We sent the license key to your email. Check your inbox (and spam folder)."
-    : "입력한 이메일로 라이선스 키를 보내드렸습니다. 받은편지함(스팸함 포함)을 확인하세요." });
+  return json({ ok: true, sent: true, message: RESEND_ANSWER[lang] });
 }
 
 async function handleMe(req, env) {
@@ -906,13 +957,21 @@ async function handlePaypalWebhook(req, env) {
 // ---------------------------------------------------------------------------
 async function handleAdmin(req, env, action) {
   if (!env.ADMIN_TOKEN && !env.ADMIN_PASSWORD) return json({ error: { message: "admin_not_configured" } }, 503);
+  // Enforce the wrong-token counter BEFORE comparing the token (Strix 2027-01).
+  // Before this guard the admdeny counter was written on every failure but never
+  // read, so ADMIN_TOKEN could be brute-forced without limit.
+  const adminIp = clientIp(req);
+  try {
+    const deny = await storeCall(env, "rl_peek", { key: "admdeny:" + adminIp, limit: 30 });
+    if (deny && deny.ok === false) return json({ error: { message: "too_many_requests" } }, 429);
+  } catch (_) {}
   const token = bearer(req);
   const tokenOk =
     (env.ADMIN_TOKEN && ctEq(token, env.ADMIN_TOKEN)) ||
     (env.ADMIN_PASSWORD && ctEq(token, env.ADMIN_PASSWORD));
   if (!tokenOk) {
     try {
-      await storeCall(env, "rl_hit", { key: "admdeny:" + clientIp(req), limit: 30, windowSec: 600 });
+      await storeCall(env, "rl_hit", { key: "admdeny:" + adminIp, limit: 30, windowSec: 600 });
     } catch (_) {}
     return json({ error: { message: "forbidden" } }, 403);
   }

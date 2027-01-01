@@ -69,6 +69,11 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 
 보안 메모: 라이선스 키는 `ytk_`+160비트 랜덤, DB에는 SHA-256 해시만 저장. 주문 ID는 144비트 랜덤. 웹훅은 상수시간 비교 + 금액·통화·주문 대조 + 제공자 ref 멱등. PayPal IPN은 원문 역전송 검증 없이는 거부. 페이로드 크기 제한(체크아웃 2KB, 웹훅 32KB), 주문 생성 IP 레이트리밋, 충전 페이지 CSP `default-src 'none'`.
 
+2027-01(T2977) 보안 보강:
+- `POST /v1/chat/completions`는 업스트림 호출 **전에** `license_hold`로 1크레딧을 예약한다(DO 직렬화). 응답 후 `license_charge(hold:true)`로 정산, 실패·오류 시 `license_unhold`로 반환 → 1크레딧 라이선스 동시 요청 초과 서빙 차단.
+- 관리자 인증은 실패 카운터(`admdeny:<ip>`, 30회/10분)를 토큰 비교 **전에** `rl_peek`로 검사해 초과 시 429.
+- `POST /api/key/resend`는 가입 여부와 무관하게 동일한 응답(같은 문구·상태)을 반환한다. 이메일 열거 불가(메일 발송만 실제 내역에 대해 수행).
+
 ## 배포 정본
 
 2027-01-01(T2838): Worker 배포 정본은 이 저장소 `proxy/`입니다(wrangler.toml·tests·README). 소스 최신본은 모노레포 `yt-llm-subtitle/proxy/src`에서 포트했으며, 이후 수정은 이쪽에 반영합니다. `npx wrangler deploy`는 대표 승인 후 집행.
