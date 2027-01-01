@@ -658,6 +658,9 @@ object ShareI18n {
 
     fun tr(lang: String, key: String): String {
         val l = normalize(lang)
+        // The keys are the Korean source strings, so Korean needs no map (T has no "ko" entry;
+        // without this it fell through to English on the Chrome/share card).
+        if (l == "ko") return key
         return T[l]?.get(key) ?: T["en"]?.get(key) ?: key
     }
 
