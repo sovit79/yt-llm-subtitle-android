@@ -84,6 +84,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 
 // palette
@@ -245,6 +248,26 @@ fun MainScreen() {
         val s0 = SettingsStore.load(ctx)
         if (s0.subToken.isNotBlank()) Billing.verifyWithServer(s0.subToken)
         onDispose { Billing.onStateChanged = null }
+    }
+    // 결제·검증 결과는 SettingsStore(디스크)에만 쓰이므로, 변경 알림(billingTick)마다 UI 상태를 다시 읽는다.
+    LaunchedEffect(billingTick) {
+        settings = SettingsStore.load(ctx)
+    }
+    // 앱으로 돌아올 때(ON_RESUME)마다 구독 권한을 다시 확인한다 — 재시작 없이도 상태·토큰이 갱신된다.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        var firstResume = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val s = SettingsStore.load(ctx)
+                settings = s
+                // 최초 구독은 DisposableEffect(Unit)가 이미 검증하므로 중복 호출을 피한다.
+                if (!firstResume && s.subToken.isNotBlank()) Billing.verifyWithServer(s.subToken)
+                firstResume = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // observe billing tick
     val bTick = billingTick

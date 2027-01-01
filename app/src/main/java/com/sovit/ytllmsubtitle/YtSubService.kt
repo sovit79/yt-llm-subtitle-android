@@ -126,8 +126,11 @@ class YtSubService : Service() {
         overlay.setPosition(settings.ovXFrac, settings.ovYFrac, settings.ovYFracP)
         lastOverlayKey.set(0)
         // cache key relevant settings changed → re-analyze current video.
+        // Also re-analyze when the subscription just became active (purchase finished while a video was open).
         // Pass the already-resolved video id as the hint so a localized title doesn't force a title search.
-        if (old.cacheKey(videoId) != settings.cacheKey(videoId) && sessionTitle.isNotEmpty()) {
+        val cacheChanged = old.cacheKey(videoId) != settings.cacheKey(videoId)
+        val subJustActivated = !old.subActive && settings.subActive
+        if ((cacheChanged || subJustActivated) && sessionTitle.isNotEmpty()) {
             startAnalysis(sessionTitle, videoId.ifBlank { sessionHintId }, sessionDurationMs, sessionArtist)
         }
     }
