@@ -181,7 +181,7 @@ function evaluateSubscription(sub) {
 async function verifyPlayToken(token, env) {
   if (!env.GOOGLE_SERVICE_ACCOUNT_JSON) return { active: false, error: "play_verification_not_configured" };
   const access = await googleAccessToken(env);
-  const pkg = env.PACKAGE_NAME || "com.sovit.ytllmsubtitle";
+  const pkg = env.PACKAGE_NAME || "kr.yonglong.ytllmsubtitle";
   const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`;
   const res = await fetch(url, { headers: { authorization: `Bearer ${access}` } });
   if (res.status === 404 || res.status === 400) return { active: false, state: "NOT_FOUND" };
@@ -231,6 +231,70 @@ function validMessages(messages) {
 }
 
 // ---------------------------------------------------------------------------
+// AI upstream settings (admin-editable; env vars are the fallback/default)
+// ---------------------------------------------------------------------------
+// Normalize an admin-entered base URL to a chat-completions endpoint:
+// "https://host/v1" and "https://host/v1/" become ".../v1/chat/completions";
+// a full endpoint URL is kept as-is. Only https is accepted.
+export function normalizeUpstreamBase(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  let u;
+  try { u = new URL(s); } catch (_) { return ""; }
+  if (u.protocol !== "https:") return "";
+  let path = u.pathname.replace(/\/+$/, "");
+  if (path.endsWith("/v1")) path += "/chat/completions";
+  if (!path) path = "/v1/chat/completions";
+  return u.origin + path;
+}
+
+// Effective upstream config. Admin settings (Store) win over env vars field
+// by field; with no admin record this is exactly the old env behavior.
+// `forced` is true when an admin record exists: the admin model then wins
+// over whatever model the client asked for, so switching provider in admin
+// cannot be undone by a stale extension model setting.
+async function resolveUpstream(env) {
+  let saved = null;
+  try {
+    const r = await storeCall(env, "settings_get", {});
+    saved = (r && r.settings) || null;
+  } catch (_) {}
+  const envBase = env.OPENCODE_BASE || "https://opencode.ai/inference/go/openai/v1/chat/completions";
+  const envModel = env.DEFAULT_MODEL || "deepseek-v4.1-flash";
+  let apiKey = env.OPENCODE_API_KEY || "";
+  let keySource = apiKey ? "env" : "";
+  if (saved && saved.apiKeyEnc) {
+    const dec = await decryptLicense(env, saved.apiKeyEnc).catch(() => "");
+    if (dec) { apiKey = dec; keySource = "admin"; }
+  }
+  return {
+    baseUrl: (saved && saved.baseUrl) || envBase,
+    model: (saved && saved.model) || envModel,
+    apiKey,
+    keySource,
+    forced: !!saved,
+    source: saved ? "admin" : "env",
+    updatedAt: (saved && saved.updatedAt) || 0,
+    envBase,
+    envModel,
+  };
+}
+
+// Public (key-free) view of the effective config for the admin page.
+function upstreamView(cfg) {
+  return {
+    baseUrl: cfg.baseUrl,
+    model: cfg.model,
+    apiKeySet: !!cfg.apiKey,
+    keySource: cfg.keySource,
+    source: cfg.source,
+    updatedAt: cfg.updatedAt,
+    envBaseUrl: cfg.envBase,
+    envModel: cfg.envModel,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Chat completions
 // ---------------------------------------------------------------------------
 async function handleChat(req, env) {
@@ -244,6 +308,8 @@ async function handleChat(req, env) {
   const isLicense = LICENSE_RE.test(token);
   let licState = "";
   let licHash = "";
+  let licEmail = "";
+  let licUnlimited = false;
 
   if (isLicense) {
     licHash = await sha256Hex(token);
@@ -252,7 +318,7 @@ async function handleChat(req, env) {
     if (!rec || rec.disabled) {
       return json({ error: { message: "라이선스 키를 찾을 수 없습니다. 충전한 키를 확인하세요.", code: "invalid_license" } }, 401);
     }
-    if ((rec.credits | 0) < 1) {
+    if (!rec.unlimited && (rec.credits | 0) < 1) {
       return json(
         {
           error: {
@@ -264,7 +330,9 @@ async function handleChat(req, env) {
         402
       );
     }
-    licState = "CREDIT";
+    licState = rec.unlimited ? "UNLIMITED" : "CREDIT";
+    licEmail = rec.email || "";
+    licUnlimited = !!rec.unlimited;
   } else {
     // Android app path — Play purchase token. Keep the UA gate for this path
     // only; the browser extension sends a Chrome UA and authenticates with its key.
@@ -281,7 +349,8 @@ async function handleChat(req, env) {
     licState = lic.state || "PLAY";
   }
 
-  if (!env.OPENCODE_API_KEY && !env.VERCEL_AI_GATEWAY_KEY) return json({ error: { message: "서버 설정 오류" } }, 503);
+  const upstreamCfg = await resolveUpstream(env);
+  if (!upstreamCfg.apiKey && !env.VERCEL_AI_GATEWAY_KEY) return json({ error: { message: "서버 설정 오류" } }, 503);
 
   const raw = await req.text();
   const maxChars = parseInt(env.MAX_BODY_CHARS || "120000", 10);
@@ -301,7 +370,11 @@ async function handleChat(req, env) {
     let qs = `chars=${userChars}`;
     if (isLicense) {
       // Browser extension sends up to 6 parallel chunks; give prepaid licenses more room.
-      qs += `&conc=${parseInt(env.LICENSE_MAX_CONCURRENT || "8", 10)}&req=${parseInt(env.LICENSE_DAILY_REQUESTS || "3000", 10)}&charsLimit=${parseInt(env.LICENSE_DAILY_CHARS || "6000000", 10)}`;
+      if (licUnlimited) {
+        qs += `&conc=16&req=100000&charsLimit=200000000`;
+      } else {
+        qs += `&conc=${parseInt(env.LICENSE_MAX_CONCURRENT || "8", 10)}&req=${parseInt(env.LICENSE_DAILY_REQUESTS || "3000", 10)}&charsLimit=${parseInt(env.LICENSE_DAILY_CHARS || "6000000", 10)}`;
+      }
     }
     const r = await stub.fetch(`https://do/acquire?${qs}`);
     const q = await r.json();
@@ -321,26 +394,34 @@ async function handleChat(req, env) {
   };
 
   const allowed = (env.ALLOWED_MODELS || env.DEFAULT_MODEL || "deepseek-v4.1-flash").split(",").map((s) => s.trim()).filter(Boolean);
-  const model = allowed.includes(body.model) ? body.model : (env.DEFAULT_MODEL || allowed[0]);
+  // Admin-configured upstream: admin model wins. Otherwise the client's
+  // model is honored when it is in the env allow-list (old behavior).
+  const model = upstreamCfg.forced
+    ? upstreamCfg.model
+    : (allowed.includes(body.model) ? body.model : (env.DEFAULT_MODEL || allowed[0]));
   const forward = {
     model,
     messages: body.messages.map((m) => ({ role: m.role, content: m.content })),
     temperature: Math.min(1, Math.max(0, typeof body.temperature === "number" ? body.temperature : 0.2)),
     stream: false,
-    max_tokens: Math.min(Number(body.max_tokens) || 4096, 8192),
+    max_tokens: Math.min(Math.max(Number(body.max_tokens) || 8192, 8192), 16384),
   };
   if (body.reasoning_effort === "none") forward.reasoning_effort = "none";
 
   let upstream = null;
-  if (env.OPENCODE_API_KEY) {
+  if (upstreamCfg.apiKey) {
     try {
-      upstream = await fetch(env.OPENCODE_BASE || "https://opencode.ai/inference/go/openai/v1/chat/completions", {
+      const upstreamBase = upstreamCfg.baseUrl;
+      const upstreamHeaders = {
+        "content-type": "application/json",
+        authorization: `Bearer ${upstreamCfg.apiKey}`,
+      };
+      if (upstreamBase.includes("opencode.ai")) {
+        upstreamHeaders["x-opencode-session"] = "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      }
+      upstream = await fetch(upstreamBase, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${env.OPENCODE_API_KEY}`,
-          "x-opencode-session": "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16),
-        },
+        headers: upstreamHeaders,
         body: JSON.stringify(forward),
       });
     } catch (_) {
@@ -354,7 +435,7 @@ async function handleChat(req, env) {
   // 같은 요청을 게이트웨이 모델 id로 한 번 더 보낸다. 그 외 오류는 기존 그대로.
   const gatewayModel = env.VERCEL_FALLBACK_MODEL || "deepseek/deepseek-v4.1-flash";
   let usedFallback = false;
-  if ((!upstream || upstream.status === 429 || upstream.status === 402) && env.VERCEL_AI_GATEWAY_KEY) {
+  if ((!upstream || [401, 402, 403, 429].includes(upstream.status) || upstream.status >= 500) && env.VERCEL_AI_GATEWAY_KEY) {
     const origStatus = upstream ? upstream.status : 0;
     try {
       const fb = await fetch(env.VERCEL_AI_GATEWAY_BASE || "https://ai-gateway.vercel.sh/v1/chat/completions", {
@@ -383,7 +464,7 @@ async function handleChat(req, env) {
     // Never leak provider error bodies / details to clients.
     try { console.log(JSON.stringify({ evt: "chat_fail", lic: licState, status: upstream.status, h: licHash.slice(0, 8) })); } catch (_) {}
     const code = upstream.status === 429 ? 429 : (upstream.status === 402 ? 402 : 502);
-    return json({ error: { message: code === 429 ? "번역 서버가 붐빕니다. 잠시 후 다시 시도됩니다." : "번역 서버 오류" } }, code);
+    return json({ error: { message: code === 429 ? "번역 서버가 붐빕니다. 잠시 후 다시 시도됩니다." : `번역 서버 오류 (upstream ${upstream.status})`, code: `upstream_${upstream.status}` } }, code);
   }
 
   let usageTokens = 0;
@@ -399,11 +480,20 @@ async function handleChat(req, env) {
     const charge = Math.max(1, Math.min(2000, Math.ceil((usageTokens / 1000) * rate)));
     try {
       const ch = await storeCall(env, "license_charge", { hash: licHash, credits: charge, tokens: usageTokens });
-      if (ch && ch.ok) creditsLeft = ch.credits;
-      console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens, charge, left: creditsLeft, h: licHash.slice(0, 8) }));
+      if (ch && ch.ok) creditsLeft = ch.unlimited ? "unlimited" : ch.credits;
+      console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens, charge: licUnlimited ? 0 : charge, left: creditsLeft, h: licHash.slice(0, 8) }));
     } catch (_) {
       console.error("charge_failed", licHash.slice(0, 8));
     }
+    try {
+      await storeCall(env, "usage_log", {
+        hash: licHash, email: licEmail, unlimited: licUnlimited,
+        model: usedFallback ? gatewayModel : model,
+        tokens: usageTokens, charge: licUnlimited ? 0 : charge, chars: userChars,
+        ip: clientIp(req), country: (req.cf && req.cf.country) || "",
+        ua: req.headers.get("user-agent") || "", src: classifyUa(req), fallback: usedFallback,
+      });
+    } catch (_) {}
   } else {
     try { console.log(JSON.stringify({ evt: "chat", lic: licState, model: usedFallback ? gatewayModel : model, status: 200, tokens: usageTokens })); } catch (_) {}
   }
@@ -672,6 +762,7 @@ async function handleMe(req, env) {
   if (!lic || lic.disabled) return json({ error: { message: T.licenseNotFound } }, 404);
   return json({
     credits: lic.credits || 0,
+    unlimited: !!lic.unlimited,
     tokens: lic.tokens || 0,
     totalSpent: lic.totalSpent || 0,
     createdAt: lic.createdAt || null,
@@ -883,9 +974,64 @@ async function handleAdmin(req, env, action) {
     return json({ ok: true, order: o });
   }
   if (action === "orders") {
-    const r = await storeCall(env, "order_list", { limit: body.limit });
+    const r = await storeCall(env, "order_list", { limit: body.limit, offset: body.offset, status: body.status });
     if (!r || !r.ok) return json({ error: { message: "list_failed" } }, 500);
-    return json({ ok: true, orders: r.orders, total: r.total });
+    return json({ ok: true, orders: r.orders, total: r.total, limit: r.limit, offset: r.offset });
+  }
+  if (action === "order_delete") {
+    const id = String(body.id || "").trim();
+    if (!ORDER_RE.test(id)) return json({ error: { message: "bad_id" } }, 400);
+    const r = await storeCall(env, "order_delete", { id });
+    if (!r || !r.ok) return json({ error: { message: (r && r.error) || "delete_failed" } }, 404);
+    return json({ ok: true, deleted: r.deleted, status: r.status });
+  }
+  if (action === "order_delete_bulk") {
+    const status = String(body.status || "").trim();
+    if (!["pending", "canceled", "refunded", "failed"].includes(status)) {
+      return json({ error: { message: "bad_status" } }, 400);
+    }
+    const r = await storeCall(env, "order_delete_bulk", { status });
+    if (!r || !r.ok) return json({ error: { message: (r && r.error) || "delete_failed" } }, 500);
+    return json({ ok: true, deleted: r.deleted, status: r.status });
+  }
+  if (action === "unlimited") {
+    let r = await storeCall(env, "unlimited_get", {});
+    let lic = r && r.license;
+    let created = false;
+    // A license created before keyEnc was stored has no displayable key:
+    // replace it with a fresh unlimited key and disable the orphan.
+    if (lic && body.create && !(lic.keyEnc && lic.keyEnc.iv && lic.keyEnc.ct)) {
+      await storeCall(env, "license_disable", { hash: lic.hash, disabled: true });
+      lic = null;
+    }
+    if (!lic && body.create) {
+      const key = newLicenseKey();
+      const hash = await sha256Hex(key);
+      let keyEnc = "";
+      try { keyEnc = await encryptLicense(env, key); } catch (_) {}
+      const g = await storeCall(env, "license_grant", {
+        hash, credits: 0, note: "admin unlimited", source: "admin", unlimited: true, keyEnc,
+      });
+      if (!g || !g.ok) return json({ error: { message: "grant_failed" } }, 500);
+      lic = g.license;
+      created = true;
+    }
+    if (!lic) return json({ ok: true, found: false });
+    let key = "";
+    if (lic.keyEnc) key = (await decryptLicense(env, lic.keyEnc)) || "";
+    return json({
+      ok: true, found: true, created, key,
+      license: {
+        hash: lic.hash, credits: lic.credits || 0, unlimited: true,
+        tokens: lic.tokens || 0, usageCount: lic.usageCount || 0,
+        createdAt: lic.createdAt || 0, lastUsedAt: lic.lastUsedAt || 0, disabled: !!lic.disabled,
+      },
+    });
+  }
+  if (action === "usage") {
+    const r = await storeCall(env, "usage_list", { limit: body.limit, offset: body.offset, hash: body.hash });
+    if (!r || !r.ok) return json({ error: { message: "list_failed" } }, 500);
+    return json({ ok: true, usage: r.usage, total: r.total, limit: r.limit, offset: r.offset });
   }
   if (action === "email_order") {
     const id = String(body.id || "").trim();
@@ -900,6 +1046,92 @@ async function handleAdmin(req, env, action) {
     const r = await sendKeyMail(env, { to, lang: body.lang === "en" ? "en" : "ko", kind: "resend",
       items: [{ key: fakeKey, plan: "k1000", credits: 1000, amount: 1000, currency: "KRW", paidAt: Date.now(), createdAt: Date.now(), id: "test" }] });
     return json({ ok: !!(r && r.ok), mail: r, emailConfigured: emailConfigured(env) }, r && r.ok ? 200 : 502);
+  }
+  if (action === "settings_get") {
+    const cfg = await resolveUpstream(env);
+    return json({ ok: true, settings: upstreamView(cfg) });
+  }
+  if (action === "settings_set") {
+    if (body.reset) {
+      const r = await storeCall(env, "settings_set", { reset: true });
+      if (!r || !r.ok) return json({ error: { message: "save_failed" } }, 500);
+      const cfg = await resolveUpstream(env);
+      return json({ ok: true, settings: upstreamView(cfg) });
+    }
+    const patch = {};
+    if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
+      const base = normalizeUpstreamBase(body.baseUrl);
+      if (!base) return json({ error: { message: "Base URL은 https 주소여야 합니다. 예: https://amr-link.open-design.ai/v1" } }, 400);
+      patch.baseUrl = base;
+    }
+    if (typeof body.model === "string" && body.model.trim()) {
+      const m = body.model.trim();
+      if (m.length > 120 || /\s/.test(m)) return json({ error: { message: "모델 이름이 올바르지 않습니다." } }, 400);
+      patch.model = m;
+    }
+    if (typeof body.apiKey === "string" && body.apiKey.trim()) {
+      const k = body.apiKey.trim();
+      if (k.length > 500 || /\s/.test(k)) return json({ error: { message: "API 키 형식이 올바르지 않습니다." } }, 400);
+      try {
+        patch.apiKeyEnc = await encryptLicense(env, k);
+      } catch (_) {
+        return json({ error: { message: "키 암호화에 실패했습니다. 서버 설정을 확인하세요." } }, 500);
+      }
+    }
+    if (!Object.keys(patch).length) return json({ error: { message: "변경할 값을 입력하세요. (API 키를 비우면 기존 키 유지)" } }, 400);
+    const r = await storeCall(env, "settings_set", patch);
+    if (!r || !r.ok) return json({ error: { message: "save_failed" } }, 500);
+    const cfg = await resolveUpstream(env);
+    return json({ ok: true, settings: upstreamView(cfg) });
+  }
+  if (action === "settings_test") {
+    // Test the values currently in the form when given, else the effective
+    // saved config. A blank key field tests with the stored/env key.
+    const cfg = await resolveUpstream(env);
+    let base = cfg.baseUrl;
+    let model = cfg.model;
+    let apiKey = cfg.apiKey;
+    if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
+      base = normalizeUpstreamBase(body.baseUrl);
+      if (!base) return json({ error: { message: "Base URL은 https 주소여야 합니다." } }, 400);
+    }
+    if (typeof body.model === "string" && body.model.trim()) model = body.model.trim().slice(0, 120);
+    if (typeof body.apiKey === "string" && body.apiKey.trim()) apiKey = body.apiKey.trim();
+    if (!apiKey) return json({ ok: false, error: { message: "API 키가 설정되어 있지 않습니다." } }, 400);
+    const started = Date.now();
+    let res = null;
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 30000);
+      try {
+        const headers = { "content-type": "application/json", authorization: `Bearer ${apiKey}` };
+        if (base.includes("opencode.ai")) headers["x-opencode-session"] = "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        res = await fetch(base, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "ping" }], max_tokens: 16, stream: false }),
+          signal: ctl.signal,
+        });
+      } finally { clearTimeout(timer); }
+    } catch (_) {
+      return json({ ok: false, status: 0, elapsedMs: Date.now() - started, model, error: { message: "연결하지 못했습니다. Base URL을 확인하세요." } });
+    }
+    const elapsedMs = Date.now() - started;
+    let respModel = "";
+    let errCode = "";
+    try {
+      const data = JSON.parse(await res.text());
+      respModel = String(data.model || "").slice(0, 120);
+      if (data.error) errCode = String(data.error.code || data.error.type || "").slice(0, 80);
+    } catch (_) {}
+    return json({
+      ok: res.ok,
+      status: res.status,
+      elapsedMs,
+      model: respModel || model,
+      baseUrl: base,
+      error: res.ok ? undefined : { message: `업스트림이 HTTP ${res.status}로 거부했습니다.${errCode ? " (" + errCode + ")" : ""}` },
+    });
   }
   if (action === "stats") {
     const r = await storeCall(env, "stats", {});
@@ -969,7 +1201,6 @@ export default {
     if (req.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     try {
       if (url.pathname === "/health") {
-        // buy.js beacon: GET /health?ev=<plan_select|pay_no_plan|email_invalid|phone_invalid|checkout_err>
         const ev = url.searchParams.get("ev");
         if (ev) {
           if (FUNNEL_EVENTS.includes(ev)) {
@@ -988,8 +1219,13 @@ export default {
           const s = await storeCall(env, "fallback_stat", {});
           fbStat = (s && s.stat) || null;
         } catch (_) {}
+        let aiCfg = null;
+        try { aiCfg = await resolveUpstream(env); } catch (_) {}
         return cors(json({
           ok: true,
+          aiServerConfigured: !!(aiCfg && aiCfg.apiKey),
+          aiServerSource: aiCfg ? aiCfg.source : "env",
+          aiModel: aiCfg ? aiCfg.model : (env.DEFAULT_MODEL || ""),
           opencodeKeyConfigured: !!env.OPENCODE_API_KEY,
           vercelKeyConfigured: !!env.VERCEL_AI_GATEWAY_KEY,
           playConfigured: !!env.GOOGLE_SERVICE_ACCOUNT_JSON,

@@ -91,19 +91,23 @@ test("fallback: OpenCode 402(한도 소진)도 게이트웨이로 폴백", async
   assert.equal(calls[1], GATEWAY_URL);
 });
 
-test("fallback 없음: OpenCode 500은 그대로 502 (게이트웨이 호출 안 함)", async () => {
+test("fallback: OpenCode 5xx도 게이트웨이로 폴백 (2027-01 index.js: status >= 500 포함)", async () => {
   const calls = [];
   await withFetch(
     async (url) => {
       calls.push(String(url));
-      return jsonRes(500, { error: "boom" });
+      if (String(url).startsWith("https://opencode.test")) return jsonRes(500, { error: "boom" });
+      return jsonRes(200, JSON.parse(okBody("fb500")));
     },
     async () => {
       const res = await worker.fetch(chatReq(), makeEnv());
-      assert.equal(res.status, 502);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), okBody("fb500"));
     }
   );
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2, "opencode 1회 + gateway 1회");
+  assert.equal(calls[0], OPENCODE_URL);
+  assert.equal(calls[1], GATEWAY_URL);
 });
 
 test("fallback 비활성: VERCEL_AI_GATEWAY_KEY 없으면 기존처럼 429", async () => {
