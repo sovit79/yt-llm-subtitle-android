@@ -33,7 +33,7 @@ class YtSubService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var overlay: SubtitleOverlay
     private lateinit var translator: Translator
-    private var settings: SubSettings = SubSettings()
+    @Volatile private var settings: SubSettings = SubSettings()
 
     // media session snapshot
     @Volatile private var sessionPlaying = false
@@ -125,6 +125,12 @@ class YtSubService : Service() {
         overlay.setSubtitleLayout(settings.subtitleWidthPct, settings.maxCharsPerLine)
         overlay.setPosition(settings.ovXFrac, settings.ovYFrac, settings.ovYFracP)
         lastOverlayKey.set(0)
+        // Sync offset / display mode must take effect on the current cue
+        // immediately, even while the settings screen is in front (YouTube
+        // not "visible"), so re-render now instead of waiting for clockLoop.
+        if (old.syncMs != settings.syncMs || old.displayMode != settings.displayMode) {
+            renderCurrentCue()
+        }
         // cache key relevant settings changed → re-analyze current video.
         // Also re-analyze when the subscription just became active (purchase finished while a video was open).
         // Pass the already-resolved video id as the hint so a localized title doesn't force a title search.
@@ -348,6 +354,20 @@ class YtSubService : Service() {
         return sessionPosMs + (elapsed * sessionSpeed).toLong()
     }
 
+    /** Recompute the cue at (playback position + sync offset) and show it now. */
+    private fun renderCurrentCue() {
+        val t = currentTimeMs() + settings.syncMs
+        val cs = cues
+        val cue = CueLogic.findCueAt(cs, maxOf(0L, t))
+        if (cue == null) {
+            overlay.setText("", "", settings.displayMode)
+        } else {
+            val idx = cs.indexOf(cue)
+            val tr = translations.getOrElse(idx) { "" }
+            overlay.setText(cue.text, tr, settings.displayMode)
+        }
+    }
+
     private fun clockLoop() {
         scope.launch {
             while (isActive) {
@@ -373,18 +393,11 @@ class YtSubService : Service() {
                         lastDebugLog = nowDbg
                         Log.i(TAG, "clock sess=$sessionExists vis=${youtubeVisible()} player=$playerOn want=$want t=${currentTimeMs()} active=${YtSubAccessibilityService.activePackage()} cues=${cues.size} pdbg=${YtSubAccessibilityService.lastDebug}")
                     }
-                    if (visible) {
-                        val t = currentTimeMs() + settings.syncMs
-                        val cs = cues
-                        val cue = CueLogic.findCueAt(cs, maxOf(0L, t))
-                        if (cue == null) {
-                            overlay.setText("", "", settings.displayMode)
-                        } else {
-                            val idx = cs.indexOf(cue)
-                            val tr = translations.getOrElse(idx) { "" }
-                            overlay.setText(cue.text, tr, settings.displayMode)
-                        }
-                    }
+                    // Render whenever a session exists, not only when YouTube
+                    // is foreground: overlay.enabled already gates visibility,
+                    // and gating the text update made sync-offset changes
+                    // appear dead while adjusting them in settings/split view.
+                    if (sessionExists) renderCurrentCue()
                 } catch (_: Throwable) {}
                 delay(80)
             }
