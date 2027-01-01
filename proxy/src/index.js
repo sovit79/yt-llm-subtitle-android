@@ -4,7 +4,7 @@
 //   - KRW top-ups via PayApp (payrequest v2 + feedbackurl), USD via PayPal (Buy Now + IPN)
 // The upstream API key stays on the server (worker secret OPENCODE_API_KEY).
 
-import { Store, storeCall } from "./store.js";
+import { Store, storeCall, FUNNEL_EVENTS } from "./store.js";
 import { buyCss, buyHtml, buyJs } from "./buy.js";
 import { adminCss, adminHtml, adminJs } from "./admin.js";
 import { detectLocale, normalizeLocale, buyStrings, format } from "./i18n.js";
@@ -906,6 +906,11 @@ async function handleAdmin(req, env, action) {
     if (!r || !r.ok) return json({ error: { message: "stats_failed" } }, 500);
     return json({ ok: true, stats: r.stats });
   }
+  if (action === "funnel") {
+    const r = await storeCall(env, "ev_stat", {});
+    if (!r || !r.ok) return json({ error: { message: "funnel_failed" } }, 500);
+    return json({ ok: true, funnel: r.events });
+  }
   if (action === "buyer") {
     const email = normalizeEmail(body.email);
     if (!email) return json({ error: { message: "이메일을 입력하세요." } }, 400);
@@ -964,6 +969,20 @@ export default {
     if (req.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     try {
       if (url.pathname === "/health") {
+        // buy.js beacon: GET /health?ev=<plan_select|pay_no_plan|email_invalid|phone_invalid|checkout_err>
+        const ev = url.searchParams.get("ev");
+        if (ev) {
+          if (FUNNEL_EVENTS.includes(ev)) {
+            try {
+              await storeCall(env, "ev_ping", {
+                ev,
+                plan: url.searchParams.get("plan") || "none",
+                lang: url.searchParams.get("lang") || "",
+              });
+            } catch (_) {}
+          }
+          return cors(json({ ok: true }));
+        }
         let fbStat = null;
         try {
           const s = await storeCall(env, "fallback_stat", {});

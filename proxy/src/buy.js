@@ -266,22 +266,6 @@ export function buyJs(lang = "ko") {
     } catch (_) {}
   }
 
-  // ---- pre-validation funnel counters (client-only; no order created, GET beacon only) ----
-  var EV_KEY = "yt_buy_ev";
-  function bump(ev) {
-    try {
-      var o = {};
-      try { o = JSON.parse(localStorage.getItem(EV_KEY) || "{}") || {}; } catch (_) { o = {}; }
-      o[ev] = (o[ev] || 0) + 1;
-      o.lastAt = Date.now();
-      localStorage.setItem(EV_KEY, JSON.stringify(o));
-    } catch (_) {}
-    try {
-      var evPlan = (selected && selected.plan) || "none";
-      fetch("/health?ev=" + encodeURIComponent(ev) + "&plan=" + encodeURIComponent(evPlan) + "&lang=" + encodeURIComponent(lang), { method: "GET", keepalive: true }).catch(function () {});
-    } catch (_) {}
-  }
-
   function text(el, s) { if (el) el.textContent = s; }
 
   var langSel = document.getElementById("langSel");

@@ -3,6 +3,9 @@
 // All mutations are serialized by the Durable Object, so credit spends and
 // order->license grants cannot race.
 
+// The only buy-page beacon names the worker counts (buy.js bump()).
+export const FUNNEL_EVENTS = ["plan_select", "pay_no_plan", "email_invalid", "phone_invalid", "checkout_err"];
+
 const H = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const j = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: H });
 const now = () => Date.now();
@@ -335,6 +338,49 @@ const OPS = {
 
   async fallback_stat(store) {
     return { ok: true, stat: await get(store, "fb:stat") };
+  },
+  // ---- buy-page funnel beacons (2027-01-01) ------------------------------
+  // buy.js sends GET /health?ev=<name>&plan=<plan>&lang=<lang> on every step of
+  // the pre-checkout funnel. Only the 5 known names are counted; anything else
+  // is ignored so the endpoint cannot be used to grow storage.
+  async ev_ping(store, p) {
+    const ev = String(p.ev || "");
+    if (!FUNNEL_EVENTS.includes(ev)) return { ok: false, error: "bad_event" };
+    const rec = (await get(store, "ev:stat")) || {};
+    rec.counts = rec.counts || {};
+    rec.counts[ev] = (rec.counts[ev] || 0) + 1;
+    rec.total = (rec.total || 0) + 1;
+    rec.firstAt = rec.firstAt || now();
+    rec.lastAt = now();
+    const plan = String(p.plan || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24) || "none";
+    rec.byPlan = rec.byPlan || {};
+    const pk = ev + "|" + plan;
+    if (rec.byPlan[pk] !== undefined || Object.keys(rec.byPlan).length < 120) {
+      rec.byPlan[pk] = (rec.byPlan[pk] || 0) + 1;
+    }
+    const day = new Date().toISOString().slice(0, 10);
+    rec.byDay = rec.byDay || {};
+    rec.byDay[day] = rec.byDay[day] || {};
+    rec.byDay[day][ev] = (rec.byDay[day][ev] || 0) + 1;
+    const days = Object.keys(rec.byDay).sort();
+    for (const d of days.slice(0, Math.max(0, days.length - 31))) delete rec.byDay[d];
+    await put(store, "ev:stat", rec);
+    return { ok: true, counts: rec.counts, total: rec.total };
+  },
+
+  async ev_stat(store) {
+    const rec = (await get(store, "ev:stat")) || {};
+    return {
+      ok: true,
+      events: {
+        counts: rec.counts || {},
+        byPlan: rec.byPlan || {},
+        byDay: rec.byDay || {},
+        total: rec.total || 0,
+        firstAt: rec.firstAt || 0,
+        lastAt: rec.lastAt || 0,
+      },
+    };
   },
 };
 
