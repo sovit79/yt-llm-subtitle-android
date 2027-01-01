@@ -8,8 +8,8 @@
         android:shortcutShortLabel="@string/shortcut_quick_start_short"
         android:shortcutLongLabel="@string/shortcut_quick_start_long">
         <intent
-            android:action="com.sovit.ytllmsubtitle.QUICK_START"
-            android:targetPackage="com.sovit.ytllmsubtitle"
-            android:targetClass="com.sovit.ytllmsubtitle.MainActivity" />
+            android:action="kr.yonglong.ytllmsubtitle.QUICK_START"
+            android:targetPackage="kr.yonglong.ytllmsubtitle"
+            android:targetClass="kr.yonglong.ytllmsubtitle.MainActivity" />
     </shortcut>
 </shortcuts>

@@ -2,7 +2,7 @@
 
 최종 수정: 2027-01-01
 
-이 앱(패키지명 `com.sovit.ytllmsubtitle`, 이하 "앱")은 계정을 만들지 않습니다. 번역은 ① Google Play 구독을 확인한 뒤 자체 번역 서버(Cloudflare Worker)를 거치는 방식과 ② 사용자가 직접 입력한 LLM API를 호출하는 방식이 있으며, 두 방식의 데이터 흐름이 다릅니다.
+이 앱(패키지명 `kr.yonglong.ytllmsubtitle`, 이하 "앱")은 계정을 만들지 않습니다. 번역은 ① Google Play 구독을 확인한 뒤 자체 번역 서버(Cloudflare Worker)를 거치는 방식과 ② 사용자가 직접 입력한 LLM API를 호출하는 방식이 있으며, 두 방식의 데이터 흐름이 다릅니다.
 
 ## 1. 기기 안에서만 처리되는 정보
 - 설정값(번역 언어·말투·자막 표시 방식·오버레이 크기와 색 등)은 앱 내부 저장소에만 저장됩니다.
@@ -66,7 +66,7 @@
 
 ## English summary
 
-This app (package `com.sovit.ytllmsubtitle`) has no account. Translation has two data paths.
+This app (package `kr.yonglong.ytllmsubtitle`) has no account. Translation has two data paths.
 
 **Subscription mode (default).** Payment is handled by Google Play Billing; the app and its server never receive or store card data. The app sends the Google Play purchase token to the developer's Cloudflare Worker (`yt-llm-subtitle-proxy.sovit79.workers.dev/api/license/activate`) and to `/v1/chat/completions` as a Bearer token. The Worker verifies the token with the Google Play Developer API (`androidpublisher.googleapis.com`). Caption text and the model name (default `deepseek-v4.1-flash`) are forwarded to OpenCode Inference (Anomaly Innovations, Inc., United States), which passes prompts to the selected model provider. If OpenCode returns HTTP 402 or 429, the same request is re-sent to Vercel AI Gateway (Vercel Inc., United States, model `deepseek/deepseek-v4.1-flash`); this fallback is configured in production (checked 2027-01-01). Requests carry the `User-Agent: AIJaumak-Android/1.0`.
 

@@ -8,15 +8,15 @@ plugins {
 
 
 android {
-    namespace = "com.sovit.ytllmsubtitle"
+    namespace = "kr.yonglong.ytllmsubtitle"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.sovit.ytllmsubtitle"
+        applicationId = "kr.yonglong.ytllmsubtitle"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.0.9"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     buildFeatures {
@@ -24,8 +24,11 @@ android {
     }
 
     val ksProps = Properties().apply {
-        val f = file("C:/Users/sovit/src/yt-llm-subtitle-secrets/keystore.properties")
-        if (f.exists()) f.inputStream().use { load(it) }
+        val f = listOf(
+            rootProject.file("keystore.properties"),
+            file("C:/Users/sovit/src/yt-llm-subtitle-secrets/keystore.properties")
+        ).firstOrNull { it.exists() }
+        if (f != null) f.inputStream().use { load(it) }
     }
     signingConfigs {
         if (ksProps.getProperty("storeFile") != null) {

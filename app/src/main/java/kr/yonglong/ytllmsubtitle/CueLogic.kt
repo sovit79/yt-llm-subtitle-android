@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import android.util.Base64
 import org.json.JSONArray

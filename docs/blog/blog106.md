@@ -92,7 +92,7 @@ title flip for same video vid=glybbiy1whA dur=36407000
 
 - 릴리스: [v1.0.6 GitHub 릴리스](https://github.com/sovit79/yt-llm-subtitle-android/releases/tag/v1.0.6)
 - 소스: [github.com/sovit79/yt-llm-subtitle-android](https://github.com/sovit79/yt-llm-subtitle-android)
-- 테스트 참여 링크: [Google Play 내부 테스트 참여 페이지](https://play.google.com/apps/testing/com.sovit.ytllmsubtitle)
+- 테스트 참여 링크: [Google Play 내부 테스트 참여 페이지](https://play.google.com/apps/testing/kr.yonglong.ytllmsubtitle)
 - 이전 업데이트 글: [1.0.4 — 중국 드라마 자막이 중국어로 나오던 버그 4개](https://sovit79.tistory.com/255)
 
 자막이 보이다 안 보이다 하는 증상은 원인이 두 가지 이상 섞여 있을 수 있습니다. 혹시 같은 증상이 다시 보이면 어떤 순간에 사라지는지(앱 전환인지, 다음 영상으로 넘어갈 때인지, 광고 직후인지)와 함께 알려 주시면 바로 재현해 보겠습니다.

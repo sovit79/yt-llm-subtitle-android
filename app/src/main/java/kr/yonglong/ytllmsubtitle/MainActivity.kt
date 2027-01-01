@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import android.Manifest
 import android.content.ComponentName
@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         /** Launcher-icon shortcut / quick action: start the subtitle service and jump to YouTube. */
-        const val ACTION_QUICK_START = "com.sovit.ytllmsubtitle.QUICK_START"
+        const val ACTION_QUICK_START = "kr.yonglong.ytllmsubtitle.QUICK_START"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

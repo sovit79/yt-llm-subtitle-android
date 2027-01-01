@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers

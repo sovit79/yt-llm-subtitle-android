@@ -1,4 +1,4 @@
-package com.sovit.ytllmsubtitle
+package kr.yonglong.ytllmsubtitle
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -764,7 +764,7 @@ class YtSubService : Service() {
         const val TAG = "YtSubService"
         const val CHANNEL_ID = "ytsub"
         const val NOTIF_ID = 1001
-        const val ACTION_STOP = "com.sovit.ytllmsubtitle.STOP"
+        const val ACTION_STOP = "kr.yonglong.ytllmsubtitle.STOP"
         const val YT_PACKAGE = "com.google.android.youtube"
         private val ID_RE = Regex("^[A-Za-z0-9_-]{11}$")
 
