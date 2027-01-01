@@ -8,10 +8,16 @@ import org.json.JSONObject
  * Stored as assets/i18n/<lang>.json (generated); Korean is the source and needs no file.
  */
 object I18nData {
-    private val cache = HashMap<String, Map<String, String>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
 
+    @Volatile
+    private var loaded = false
+
+    fun isLoaded(): Boolean = loaded
+
+    @Synchronized
     fun init(ctx: Context) {
-        if (cache.isNotEmpty()) return
+        if (loaded) return
         try {
             val names = ctx.assets.list("i18n") ?: emptyArray()
             for (n in names) {
@@ -29,6 +35,8 @@ object I18nData {
             }
         } catch (_: Throwable) {
             // assets missing -> English fallback map in I18n
+        } finally {
+            loaded = true
         }
     }
 

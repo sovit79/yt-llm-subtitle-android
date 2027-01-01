@@ -41,9 +41,13 @@ android {
         }
     }
 
+    // 디버그 전용 테스트 구독 토큰은 소스에 하드코딩하지 않는다(공개 저장소). -PytllmDevTestToken=… 또는 YTLLM_DEV_TOKEN.
+    val devTestToken: String = ((project.findProperty("ytllmDevTestToken") as String?)
+        ?: System.getenv("YTLLM_DEV_TOKEN") ?: "").trim()
+
     buildTypes {
         debug {
-            buildConfigField("String", "DEV_TEST_TOKEN", "\"dev_e7990d99d2f3691f7a1379ec\"")
+            buildConfigField("String", "DEV_TEST_TOKEN", "\"" + devTestToken.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         }
         release {
             isMinifyEnabled = false
