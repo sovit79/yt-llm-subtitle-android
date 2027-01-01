@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -87,7 +89,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 // palette
 val Bg = Color(0xFF0B0D12)
@@ -270,9 +274,17 @@ fun MainScreen() {
     }
     // observe billing tick
     val bTick = billingTick
-    I18nData.init(ctx)
     I18n.deviceLang = I18n.normalizeLang(java.util.Locale.getDefault().toLanguageTag())
     I18n.lang = I18n.resolve(settings.appLang)
+    // 한국어는 파일을 읽지 않으므로 즉시 준비 완료. 다른 언어는 46개 자산(약 600KB)을 IO 스레드에서 읽는다 (ANR 방지).
+    var i18nReady by remember { mutableStateOf(I18nData.isLoaded() || I18n.lang == "ko") }
+    LaunchedEffect(I18n.lang) {
+        if (I18n.lang != "ko" && !I18nData.isLoaded()) {
+            i18nReady = false
+            withContext(Dispatchers.IO) { I18nData.init(ctx.applicationContext) }
+            i18nReady = true
+        }
+    }
 
     fun save(s: SubSettings) { settings = s; SettingsStore.save(ctx, s) }
 
@@ -308,7 +320,9 @@ fun MainScreen() {
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            if (tab == 0) {
+            if (!i18nReady) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
+            } else if (tab == 0) {
                 HomeTab(
                     ctx = ctx, settings = settings, running = running, status = status,
                     overlayOk = overlayOk, a11yOk = a11yOk, listenerOk = listenerOk,
@@ -479,7 +493,7 @@ private fun HomeTab(
                 }
                 if (!running && !canStart) {
                     Spacer(Modifier.height(6.dp))
-                    Text(I18n.t("이 앱은 월 구독 후에만 자막이 켜집니다. (설치만으로는 동작하지 않아요)"), fontSize = 11.5.sp, color = Muted)
+                    Text(I18n.t("월 구독 · 크레딧 키 · 내 LLM 키 중 하나가 있으면 자막이 켜집니다."), fontSize = 11.5.sp, color = Muted)
                 }
             }
         }
@@ -517,9 +531,19 @@ private fun HomeTab(
                     }
                 } else {
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text(if (Billing.priceText.isNotBlank()) Billing.priceText else I18n.t("가격 확인 중…"), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+                        Text(
+                            if (Billing.priceText.isNotBlank()) Billing.priceText
+                            else if (Billing.priceError) I18n.t("가격을 불러오지 못했습니다")
+                            else I18n.t("가격 확인 중…"),
+                            fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink
+                        )
                         Spacer(Modifier.width(6.dp))
                         Text(I18n.t("/ 월"), fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 4.dp))
+                        if (Billing.priceError && Billing.priceText.isBlank()) {
+                            TextButton(onClick = { (ctx as? ComponentActivity)?.let { Billing.retry(it) } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Text(I18n.t("다시 시도"), fontSize = 13.sp)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(I18n.t("매달 자동 결제 · 언제든지 해지 가능"), fontSize = 12.5.sp, color = Muted)
@@ -537,7 +561,7 @@ private fun HomeTab(
                     ) { Text(I18n.t("월 구독 시작하기"), fontSize = 15.5.sp, fontWeight = FontWeight.Bold) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = onRestore) { Text(I18n.t("이미 구독했다면 구매 복원"), fontSize = 12.5.sp, color = Muted) }
-                        if (BuildConfig.DEBUG) {
+                        if (BuildConfig.DEBUG && BuildConfig.DEV_TEST_TOKEN.isNotBlank()) {
                             TextButton(onClick = onTestSub) { Text(I18n.t("테스트 구독"), fontSize = 12.sp, color = Accent) }
                         }
                     }
@@ -563,7 +587,7 @@ private fun HomeTab(
         Spacer(Modifier.height(22.dp))
 
         // Setup checklist
-        SectionTitle(I18n.t("시작 전 준비물"), I18n.t("${credits}/3 완료").replace("{credits}", "$credits"))
+        SectionTitle(I18n.t("시작 전 준비물"), I18n.t("{credits}/3 완료").replace("{credits}", "$credits"))
         Spacer(Modifier.height(8.dp))
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = CardBg), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {

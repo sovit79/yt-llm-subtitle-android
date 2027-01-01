@@ -33,7 +33,13 @@ object Billing {
     private var client: BillingClient? = null
     @Volatile var productReady: Boolean = false
     @Volatile var priceText: String = ""
+    @Volatile var priceError: Boolean = false
     @Volatile var busy: Boolean = false
+
+    private const val MAX_RETRIES = 3
+    @Volatile private var retryCount = 0
+    @Volatile private var retryScheduled = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     // UI observes these
     @Volatile var onStateChanged: (() -> Unit)? = null
@@ -65,19 +71,55 @@ object Billing {
             .setListener(purchasesListener)
             .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
             .build()
-        client?.startConnection(object : BillingClientStateListener {
-            override fun onBillingSetupFinished(result: BillingResult) {
-                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                    queryProduct(activity)
-                    restorePurchases(ctx)
-                } else {
-                    Log.w(TAG, "billing setup failed ${result.responseCode}")
-                }
+        client?.startConnection(stateListener(activity))
+    }
+
+    /** Play Billing 연결이 끊기거나 실패하면 지수 간격(2s·4s·6s)으로 다시 시도한다. 3회 실패 시 가격 대신 오류 + 재시도 버튼. */
+    private fun stateListener(activity: Activity): BillingClientStateListener = object : BillingClientStateListener {
+        override fun onBillingSetupFinished(result: BillingResult) {
+            if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                retryCount = 0
+                priceError = false
+                queryProduct(activity)
+                restorePurchases(activity.applicationContext)
+            } else {
+                Log.w(TAG, "billing setup failed ${result.responseCode}")
+                scheduleRetry(activity, "setup ${result.responseCode}")
             }
-            override fun onBillingServiceDisconnected() {
-                Log.w(TAG, "billing disconnected")
+        }
+        override fun onBillingServiceDisconnected() {
+            Log.w(TAG, "billing disconnected")
+            scheduleRetry(activity, "disconnected")
+        }
+    }
+
+    private fun scheduleRetry(activity: Activity, reason: String) {
+        if (retryScheduled) return
+        if (retryCount >= MAX_RETRIES) {
+            if (priceText.isBlank()) {
+                priceError = true
+                notifyUi()
             }
-        })
+            return
+        }
+        retryCount++
+        retryScheduled = true
+        Log.i(TAG, "retry #$retryCount after $reason")
+        mainHandler.postDelayed({
+            retryScheduled = false
+            val c = client
+            if (c != null && !c.isReady) c.startConnection(stateListener(activity)) else queryProduct(activity)
+        }, 2000L * retryCount)
+    }
+
+    /** 사용자가 "다시 시도"를 눌렀을 때: 재시도 횟수를 초기화하고 즉시 다시 연결한다. */
+    fun retry(activity: Activity) {
+        retryCount = 0
+        retryScheduled = false
+        priceError = false
+        notifyUi()
+        val c = client
+        if (c != null && !c.isReady) c.startConnection(stateListener(activity)) else connect(activity)
     }
 
     private fun queryProduct(activity: Activity) {
@@ -94,11 +136,16 @@ object Billing {
                 if (pd != null) {
                     productDetailsCache = pd
                     productReady = true
+                    priceError = false
                     priceText = pd.subscriptionOfferDetails?.firstOrNull()?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice ?: ""
                     Log.i(TAG, "product ready price=$priceText")
+                } else {
+                    Log.w(TAG, "product details missing")
+                    scheduleRetry(activity, "no product details")
                 }
             } else {
                 Log.w(TAG, "product query failed ${res.responseCode}")
+                scheduleRetry(activity, "query ${res.responseCode}")
             }
             notifyUi()
         }
