@@ -70,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -320,6 +321,8 @@ fun MainScreen() {
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
+            // I18n.lang 은 컴포지션 안에서 갱신되므로, key 로 묶어 언어 변경 시 문구를 전부 다시 그린다(일부만 바뀌던 문제).
+            key(I18n.lang) {
             if (!i18nReady) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
             } else if (tab == 0) {
@@ -350,6 +353,7 @@ fun MainScreen() {
                 )
             } else {
                 SettingsTab(ctx = ctx, settings = settings, save = { save(it) }, running = running, onStop = { YtSubService.stop(ctx) }, onRate = { rateDialog = true })
+            }
             }
         }
     }
