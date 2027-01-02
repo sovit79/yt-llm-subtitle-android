@@ -37,6 +37,27 @@ function normalizeUtm(u) {
   return out;
 }
 
+
+const AI_SERVERS = ["amr", "gemini"];
+function normalizeAiSettings(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  if (rec.servers && typeof rec.servers === "object") {
+    return {
+      active: AI_SERVERS.includes(rec.active) ? rec.active : "amr",
+      servers: {
+        amr: (rec.servers.amr && typeof rec.servers.amr === "object") ? rec.servers.amr : {},
+        gemini: (rec.servers.gemini && typeof rec.servers.gemini === "object") ? rec.servers.gemini : {},
+      },
+      updatedAt: rec.updatedAt || 0,
+    };
+  }
+  // Legacy flat record -> its slot, active.
+  const slot = String(rec.baseUrl || "").includes("gemini.") ? "gemini" : "amr";
+  const servers = { amr: {}, gemini: {} };
+  servers[slot] = { baseUrl: rec.baseUrl || "", model: rec.model || "", apiKeyEnc: rec.apiKeyEnc || null, updatedAt: rec.updatedAt || 0 };
+  return { active: slot, servers, updatedAt: rec.updatedAt || 0 };
+}
+
 const OPS = {
   async ping() {
     return { ok: true, ts: now() };
@@ -453,26 +474,40 @@ const OPS = {
   },
 
   // ---- admin AI upstream settings --------------------------------------
-  // One record ("ai:settings"): { baseUrl, model, apiKeyEnc:{iv,ct}, updatedAt }.
-  // The API key is stored AES-GCM encrypted by the caller (index.js); the
+  // One record ("ai:settings") holding BOTH servers plus which one is
+  // active: { active:"amr"|"gemini", servers:{ amr:{baseUrl,model,
+  // apiKeyEnc,updatedAt}, gemini:{...} }, updatedAt }. Only the active
+  // server is used for translation; switching is one button in admin.
+  // API keys are stored AES-GCM encrypted by the caller (index.js); the
   // plaintext never reaches the Store and is never returned to the admin UI.
+  // Legacy flat records { baseUrl, model, apiKeyEnc } migrate into the slot
+  // their base URL belongs to (gemini.* -> gemini, anything else -> amr).
   async settings_get(store) {
-    return { ok: true, settings: await get(store, "ai:settings") };
+    return { ok: true, settings: normalizeAiSettings(await get(store, "ai:settings")) };
   },
 
-  // Merge semantics: only non-empty fields overwrite, so saving with a blank
-  // API key field keeps the stored key. reset:true clears back to env vars.
+  // Merge semantics per server slot: only non-empty fields overwrite, so
+  // saving with a blank API key field keeps that slot's stored key.
+  // p.server picks the slot (default: the active one), p.active switches
+  // the active server, reset:true clears everything back to env vars.
   async settings_set(store, p) {
     if (p.reset) {
       await store.state.storage.delete("ai:settings");
       return { ok: true, settings: null };
     }
-    const rec = (await get(store, "ai:settings")) || {};
-    if (typeof p.baseUrl === "string" && p.baseUrl.trim()) rec.baseUrl = p.baseUrl.trim().slice(0, 300);
-    if (typeof p.model === "string" && p.model.trim()) rec.model = p.model.trim().slice(0, 120);
+    const rec = normalizeAiSettings(await get(store, "ai:settings")) ||
+      { active: "amr", servers: { amr: {}, gemini: {} } };
+    const slot = AI_SERVERS.includes(p.server) ? p.server : rec.active;
+    const srv = rec.servers[slot] || (rec.servers[slot] = {});
+    let touched = false;
+    if (typeof p.baseUrl === "string" && p.baseUrl.trim()) { srv.baseUrl = p.baseUrl.trim().slice(0, 300); touched = true; }
+    if (typeof p.model === "string" && p.model.trim()) { srv.model = p.model.trim().slice(0, 120); touched = true; }
     if (p.apiKeyEnc && typeof p.apiKeyEnc === "object" && p.apiKeyEnc.iv && p.apiKeyEnc.ct) {
-      rec.apiKeyEnc = { iv: String(p.apiKeyEnc.iv).slice(0, 64), ct: String(p.apiKeyEnc.ct).slice(0, 1024) };
+      srv.apiKeyEnc = { iv: String(p.apiKeyEnc.iv).slice(0, 64), ct: String(p.apiKeyEnc.ct).slice(0, 1024) };
+      touched = true;
     }
+    if (touched) srv.updatedAt = now();
+    if (AI_SERVERS.includes(p.active)) rec.active = p.active;
     rec.updatedAt = now();
     await put(store, "ai:settings", rec);
     return { ok: true, settings: rec };

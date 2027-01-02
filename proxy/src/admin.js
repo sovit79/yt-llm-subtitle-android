@@ -103,6 +103,15 @@ export function adminHtml() {
     <section class="card">
       <h2>AI 서버</h2>
       <div id="aiCurrent" class="muted">불러오는 중…</div>
+      <div class="row" style="margin:12px 0" role="tablist" aria-label="AI 서버 전환">
+        <button class="btn sec" type="button" data-ai-server="amr">AI 서버 (AMR)</button>
+        <button class="btn sec" type="button" data-ai-server="gemini">Gemini 웹</button>
+      </div>
+      <div class="muted">두 서버 설정을 각각 저장해 두고, 활성 서버만 번역에 씁니다. 탭을 눌러 편집할 서버를 고르고, '이 서버로 전환'을 누르면 그 서버가 활성이 됩니다. API 키 칸을 비워 두면 그 서버의 기존 키가 유지됩니다.</div>
+      <div class="row" id="aiModelPresets" style="margin:8px 0">
+        <button class="btn sec" type="button" data-ai-model="deepseek-v4.1-flash-eco">eco</button>
+        <button class="btn sec" type="button" data-ai-model="deepseek-v4.1-flash-1214">1214</button>
+      </div>
       <label class="field"><span>Base URL (예: https://amr-link.open-design.ai/v1)</span>
         <input id="aiBase" type="text" placeholder="https://…/v1" autocomplete="off" spellcheck="false"></label>
       <label class="field"><span>모델</span>
@@ -111,6 +120,7 @@ export function adminHtml() {
         <input id="aiKey" type="password" placeholder="" autocomplete="new-password"></label>
       <div class="row" style="margin-top:12px">
         <button class="btn" id="aiSaveBtn" type="button">저장</button>
+        <button class="btn" id="aiActivateBtn" type="button">이 서버로 전환</button>
         <button class="btn sec" id="aiTestBtn" type="button">연결 테스트</button>
         <button class="btn sec" id="aiResetBtn" type="button">기본값(env)으로 되돌리기</button>
       </div>
@@ -173,7 +183,7 @@ export function adminHtml() {
     </section>
   </div>
 </div>
-<script src="/admin.js?v=4"></script>
+<script src="/admin.js?v=6"></script>
 </body>
 </html>`;
 }
@@ -381,32 +391,53 @@ export function adminJs() {
     });
   }
 
+  var aiState = null;      // last settings view from the server
+  var aiEditing = "amr";   // which slot the form is editing
+
+  function aiSlot(name) {
+    return (aiState && aiState.servers && aiState.servers[name]) || {};
+  }
+
   function renderAiSettings(s) {
     if (!s) return;
-    document.getElementById("aiBase").value = s.baseUrl || "";
-    document.getElementById("aiModel").value = s.model || "";
+    aiState = s;
+    if (!s.servers || !s.servers[aiEditing]) aiEditing = s.active || "amr";
+    var act = aiSlot(s.active);
+    document.getElementById("aiCurrent").innerHTML =
+      "활성 서버: <strong>" + esc(act.label || s.active) + "</strong> · <code>" + esc(act.baseUrl || "") +
+      "</code> · 모델 <code>" + esc(act.model || "") + "</code> · API 키 " +
+      (act.apiKeySet ? "설정됨" : '<span class="err">미설정</span>');
+    Array.prototype.forEach.call(document.querySelectorAll("[data-ai-server]"), function (btn) {
+      var name = btn.getAttribute("data-ai-server");
+      var slot = aiSlot(name);
+      btn.textContent = (slot.label || name) + (name === s.active ? " ● 활성" : "") + (slot.apiKeySet ? "" : " (키 없음)");
+      btn.className = "btn" + (name === aiEditing ? "" : " sec");
+    });
+    document.getElementById("aiModelPresets").style.display = aiEditing === "amr" ? "" : "none";
+    var slot = aiSlot(aiEditing);
+    document.getElementById("aiBase").value = slot.baseUrl || "";
+    document.getElementById("aiModel").value = slot.model || "";
     var keyInput = document.getElementById("aiKey");
     keyInput.value = "";
-    keyInput.placeholder = s.apiKeySet ? "설정됨 (" + (s.keySource === "admin" ? "admin 저장 키" : "env 키") + ") — 바꿀 때만 입력" : "미설정 — 키를 입력하세요";
-    document.getElementById("aiCurrent").innerHTML =
-      "현재 적용: <code>" + esc(s.baseUrl || "") + "</code> · 모델 <code>" + esc(s.model || "") + "</code> · API 키 " +
-      (s.apiKeySet ? "설정됨" : '<span class="err">미설정</span>') +
-      " · 출처 " + (s.source === "admin" ? "admin 설정" : "기본값(env)") +
-      (s.updatedAt ? " · 수정 " + esc(fmtTime(s.updatedAt)) : "");
+    keyInput.placeholder = slot.apiKeySet ? "설정됨 — 바꿀 때만 입력" : "미설정 — 키를 입력하세요";
+    document.getElementById("aiActivateBtn").disabled = aiEditing === s.active;
+    document.getElementById("aiActivateBtn").textContent =
+      aiEditing === s.active ? "지금 이 서버 사용 중" : "이 서버로 전환";
   }
 
   function loadAiSettings() {
     api("settings_get", {}).then(function (r) {
-      if (r.ok) renderAiSettings(r.data.settings);
+      if (r.ok) { aiEditing = (r.data.settings && r.data.settings.active) || "amr"; renderAiSettings(r.data.settings); }
       else msg(document.getElementById("aiMsg"), (r.data.error && r.data.error.message) || "AI 서버 설정을 불러오지 못했습니다.", "err");
     });
   }
 
   function aiForm() {
     return {
+      server: aiEditing,
       baseUrl: document.getElementById("aiBase").value.trim(),
       model: document.getElementById("aiModel").value.trim(),
-      apiKey: document.getElementById("aiKey").value.trim(),
+      apiKey: document.getElementById("aiKey").value.trim()
     };
   }
 
@@ -450,6 +481,33 @@ export function adminJs() {
     pwInput.value = "";
   });
   document.getElementById("reloadBtn").addEventListener("click", loadAll);
+  Array.prototype.forEach.call(document.querySelectorAll("[data-ai-server]"), function (btn) {
+    btn.addEventListener("click", function () {
+      aiEditing = btn.getAttribute("data-ai-server");
+      if (aiState) renderAiSettings(aiState);
+      msg(document.getElementById("aiMsg"),
+        aiEditing === (aiState && aiState.active)
+          ? "활성 서버를 편집 중입니다. 저장하면 다음 번역부터 적용됩니다."
+          : "비활성 서버를 편집 중입니다. 저장만으로는 바뀌지 않고, \\"이 서버로 전환\\"을 눌러야 적용됩니다.", "ok");
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-ai-model]"), function (btn) {
+    btn.addEventListener("click", function () {
+      document.getElementById("aiModel").value = btn.getAttribute("data-ai-model");
+    });
+  });
+  document.getElementById("aiActivateBtn").addEventListener("click", function () {
+    var btn = document.getElementById("aiActivateBtn");
+    var m = document.getElementById("aiMsg");
+    btn.disabled = true;
+    var form = aiForm();
+    form.active = aiEditing;
+    api("settings_set", form).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) { renderAiSettings(r.data.settings); msg(m, "전환 완료. 다음 번역부터 이 서버를 사용합니다.", "ok"); }
+      else msg(m, (r.data.error && r.data.error.message) || "전환 실패", "err");
+    }).catch(function () { btn.disabled = false; msg(m, "서버에 연결하지 못했습니다.", "err"); });
+  });
   document.getElementById("aiSaveBtn").addEventListener("click", function () {
     var btn = document.getElementById("aiSaveBtn");
     var m = document.getElementById("aiMsg");
@@ -457,7 +515,7 @@ export function adminJs() {
     msg(m, "저장 중…", "");
     api("settings_set", aiForm()).then(function (r) {
       btn.disabled = false;
-      if (r.ok) { renderAiSettings(r.data.settings); msg(m, "저장 완료. 다음 번역부터 이 서버를 사용합니다.", "ok"); }
+      if (r.ok) { renderAiSettings(r.data.settings); msg(m, aiEditing === r.data.settings.active ? "저장 완료. 다음 번역부터 이 서버를 사용합니다." : "저장 완료. 아직 비활성 서버라 \\"이 서버로 전환\\"을 눌러야 적용됩니다.", "ok"); }
       else msg(m, (r.data.error && r.data.error.message) || "저장 실패", "err");
     }).catch(function () { btn.disabled = false; msg(m, "서버에 연결하지 못했습니다.", "err"); });
   });

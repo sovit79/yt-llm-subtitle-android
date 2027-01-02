@@ -71,15 +71,30 @@ assert.equal(r.total, 24);
 r = await op('order_delete', { id: delId });
 assert.equal(r.ok, false);
 
-// admin AI upstream settings: merge keeps blank key, reset clears
+// admin AI upstream settings: two slots + active toggle, blank key keeps
 r = await op('settings_get', {});
 assert.equal(r.ok, true); assert.equal(r.settings, null);
-r = await op('settings_set', { baseUrl: 'https://amr-link.open-design.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-1214', apiKeyEnc: { iv: 'iv1', ct: 'ct1' } });
-assert.equal(r.ok, true); assert.equal(r.settings.model, 'deepseek-v4.1-flash-1214');
-r = await op('settings_set', { model: 'deepseek-v4.1-flash-eco' });
-assert.equal(r.settings.model, 'deepseek-v4.1-flash-eco');
-assert.equal(r.settings.apiKeyEnc.ct, 'ct1'); // blank key keeps stored key
-assert.equal(r.settings.baseUrl, 'https://amr-link.open-design.ai/v1/chat/completions');
+r = await op('settings_set', { server: 'amr', baseUrl: 'https://amr-link.open-design.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-1214', apiKeyEnc: { iv: 'iv1', ct: 'ct1' } });
+assert.equal(r.ok, true); assert.equal(r.settings.active, 'amr');
+assert.equal(r.settings.servers.amr.model, 'deepseek-v4.1-flash-1214');
+r = await op('settings_set', { server: 'amr', model: 'deepseek-v4.1-flash-eco' });
+assert.equal(r.settings.servers.amr.model, 'deepseek-v4.1-flash-eco');
+assert.equal(r.settings.servers.amr.apiKeyEnc.ct, 'ct1'); // blank key keeps stored key
+assert.equal(r.settings.servers.amr.baseUrl, 'https://amr-link.open-design.ai/v1/chat/completions');
+// gemini slot saved separately, switching does not lose the amr slot
+r = await op('settings_set', { server: 'gemini', baseUrl: 'https://gemini.salesconquest.online/openai/v1/chat/completions', model: 'gemini-auto', apiKeyEnc: { iv: 'iv2', ct: 'ct2' }, active: 'gemini' });
+assert.equal(r.settings.active, 'gemini');
+assert.equal(r.settings.servers.gemini.apiKeyEnc.ct, 'ct2');
+assert.equal(r.settings.servers.amr.apiKeyEnc.ct, 'ct1');
+r = await op('settings_set', { active: 'amr' });
+assert.equal(r.settings.active, 'amr');
+assert.equal(r.settings.servers.gemini.model, 'gemini-auto');
+// legacy flat record migrates into its slot
+data.set('ai:settings', { baseUrl: 'https://amr-link.open-design.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-eco', apiKeyEnc: { iv: 'iv9', ct: 'ct9' }, updatedAt: 1 });
+r = await op('settings_get', {});
+assert.equal(r.settings.active, 'amr');
+assert.equal(r.settings.servers.amr.apiKeyEnc.ct, 'ct9');
+assert.deepEqual(r.settings.servers.gemini, {});
 r = await op('settings_set', { reset: true });
 assert.equal(r.settings, null);
 r = await op('settings_get', {});
@@ -95,7 +110,7 @@ assert.equal(normalizeUpstreamBase(''), '');
 
 // admin page pieces
 const html = adminHtml(); const js = adminJs();
-for (const needle of ['무한사용 키', '사용내역', 'ordersPrev', 'usagePrev', '주문 목록', 'AI 서버', 'aiBase', 'aiModel', 'aiKey', '연결 테스트']) assert.ok(html.includes(needle), needle);
+for (const needle of ['무한사용 키', '사용내역', 'ordersPrev', 'usagePrev', '주문 목록', 'AI 서버', 'data-ai-server', 'aiActivateBtn', 'aiBase', 'aiModel', 'aiKey', '연결 테스트']) assert.ok(html.includes(needle), needle);
 for (const needle of ['order_delete', 'unlimited', 'usage', 'loadOrders', 'loadUsage', '삭제', 'settings_get', 'settings_set', 'settings_test', 'loadAiSettings']) assert.ok(js.includes(needle), needle);
 new Function(js); // syntax check
 

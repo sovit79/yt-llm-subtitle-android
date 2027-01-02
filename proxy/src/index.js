@@ -248,12 +248,19 @@ export function normalizeUpstreamBase(raw) {
   return u.origin + path;
 }
 
-// Effective upstream config. Admin settings (Store) win over env vars field
-// by field; with no admin record this is exactly the old env behavior.
-// `forced` is true when an admin record exists: the admin model then wins
-// over whatever model the client asked for, so switching provider in admin
-// cannot be undone by a stale extension model setting.
-async function resolveUpstream(env) {
+// The two switchable upstream servers. Defaults fill a slot that was never
+// saved; the admin page edits each slot separately and one is active.
+const AI_SERVER_DEFAULTS = {
+  amr: { label: "AI 서버 (AMR)", baseUrl: "https://amr-link.open-design.ai/v1/chat/completions", model: "deepseek-v4.1-flash-eco" },
+  gemini: { label: "Gemini 웹", baseUrl: "https://gemini.salesconquest.online/openai/v1/chat/completions", model: "gemini-auto" },
+};
+
+// Effective upstream config: the ACTIVE server slot from admin settings.
+// Env vars only back the AMR slot when nothing was ever saved, so a Gemini
+// slot without its own key fails loudly instead of sending the AMR key to
+// the wrong server. `forced` is true when an admin record exists: the
+// admin model then wins over whatever model the client asked for.
+async function resolveUpstream(env, wantServer) {
   let saved = null;
   try {
     const r = await storeCall(env, "settings_get", {});
@@ -261,36 +268,63 @@ async function resolveUpstream(env) {
   } catch (_) {}
   const envBase = env.OPENCODE_BASE || "https://opencode.ai/inference/go/openai/v1/chat/completions";
   const envModel = env.DEFAULT_MODEL || "deepseek-v4.1-flash";
-  let apiKey = env.OPENCODE_API_KEY || "";
-  let keySource = apiKey ? "env" : "";
-  if (saved && saved.apiKeyEnc) {
-    const dec = await decryptLicense(env, saved.apiKeyEnc).catch(() => "");
+  const active = (saved && saved.active) || "amr";
+  const server = AI_SERVER_DEFAULTS[wantServer] ? wantServer : active;
+  const slot = (saved && saved.servers && saved.servers[server]) || {};
+  const def = AI_SERVER_DEFAULTS[server];
+  let apiKey = "";
+  let keySource = "";
+  if (slot.apiKeyEnc) {
+    const dec = await decryptLicense(env, slot.apiKeyEnc).catch(() => "");
     if (dec) { apiKey = dec; keySource = "admin"; }
   }
+  if (!apiKey && server === "amr" && !saved) {
+    apiKey = env.OPENCODE_API_KEY || "";
+    keySource = apiKey ? "env" : "";
+  }
+  if (!apiKey && server === "gemini") {
+    apiKey = env.GEMINI_PROXY_TOKEN || "";
+    keySource = apiKey ? "env" : "";
+  }
   return {
-    baseUrl: (saved && saved.baseUrl) || envBase,
-    model: (saved && saved.model) || envModel,
+    server,
+    active,
+    label: def.label,
+    baseUrl: slot.baseUrl || (server === "amr" && !saved ? envBase : def.baseUrl),
+    model: slot.model || (server === "amr" && !saved ? envModel : def.model),
     apiKey,
     keySource,
     forced: !!saved,
     source: saved ? "admin" : "env",
-    updatedAt: (saved && saved.updatedAt) || 0,
+    updatedAt: slot.updatedAt || (saved && saved.updatedAt) || 0,
     envBase,
     envModel,
+    saved,
   };
 }
 
-// Public (key-free) view of the effective config for the admin page.
-function upstreamView(cfg) {
+// Public (key-free) view for the admin page: both slots + which is active.
+async function upstreamView(env) {
+  const servers = {};
+  for (const name of Object.keys(AI_SERVER_DEFAULTS)) {
+    const c = await resolveUpstream(env, name);
+    servers[name] = {
+      label: c.label, baseUrl: c.baseUrl, model: c.model,
+      apiKeySet: !!c.apiKey, keySource: c.keySource, updatedAt: c.updatedAt,
+    };
+  }
+  const act = await resolveUpstream(env);
   return {
-    baseUrl: cfg.baseUrl,
-    model: cfg.model,
-    apiKeySet: !!cfg.apiKey,
-    keySource: cfg.keySource,
-    source: cfg.source,
-    updatedAt: cfg.updatedAt,
-    envBaseUrl: cfg.envBase,
-    envModel: cfg.envModel,
+    active: act.active,
+    servers,
+    baseUrl: act.baseUrl,
+    model: act.model,
+    apiKeySet: !!act.apiKey,
+    keySource: act.keySource,
+    source: act.source,
+    updatedAt: act.updatedAt,
+    envBaseUrl: act.envBase,
+    envModel: act.envModel,
   };
 }
 
@@ -446,6 +480,9 @@ async function handleChat(req, env) {
         "content-type": "application/json",
         authorization: `Bearer ${upstreamCfg.apiKey}`,
       };
+      if (upstreamBase.includes("gemini.salesconquest.online")) {
+        upstreamHeaders["user-agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
+      }
       if (upstreamBase.includes("opencode.ai")) {
         upstreamHeaders["x-opencode-session"] = "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
       }
@@ -1108,16 +1145,27 @@ async function handleAdmin(req, env, action) {
   }
   if (action === "settings_get") {
     const cfg = await resolveUpstream(env);
-    return json({ ok: true, settings: upstreamView(cfg) });
+    return json({ ok: true, settings: await upstreamView(env) });
   }
   if (action === "settings_set") {
     if (body.reset) {
       const r = await storeCall(env, "settings_set", { reset: true });
       if (!r || !r.ok) return json({ error: { message: "save_failed" } }, 500);
       const cfg = await resolveUpstream(env);
-      return json({ ok: true, settings: upstreamView(cfg) });
+      return json({ ok: true, settings: await upstreamView(env) });
     }
     const patch = {};
+    if (AI_SERVER_DEFAULTS[body.server]) patch.server = body.server;
+    if (AI_SERVER_DEFAULTS[body.active]) {
+      // Switching needs that slot to actually have a key (AMR may ride env
+      // only before anything was saved; once saved, each slot needs its own).
+      const target = await resolveUpstream(env, body.active);
+      const hasFormKey = typeof body.apiKey === "string" && body.apiKey.trim();
+      if (!target.apiKey && !hasFormKey) {
+        return json({ error: { message: target.label + " API 키가 먼저 저장되어 있어야 전환할 수 있습니다." } }, 400);
+      }
+      patch.active = body.active;
+    }
     if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
       const base = normalizeUpstreamBase(body.baseUrl);
       if (!base) return json({ error: { message: "Base URL은 https 주소여야 합니다. 예: https://amr-link.open-design.ai/v1" } }, 400);
@@ -1141,12 +1189,12 @@ async function handleAdmin(req, env, action) {
     const r = await storeCall(env, "settings_set", patch);
     if (!r || !r.ok) return json({ error: { message: "save_failed" } }, 500);
     const cfg = await resolveUpstream(env);
-    return json({ ok: true, settings: upstreamView(cfg) });
+    return json({ ok: true, settings: await upstreamView(env) });
   }
   if (action === "settings_test") {
     // Test the values currently in the form when given, else the effective
     // saved config. A blank key field tests with the stored/env key.
-    const cfg = await resolveUpstream(env);
+    const cfg = await resolveUpstream(env, AI_SERVER_DEFAULTS[body.server] ? body.server : undefined);
     let base = cfg.baseUrl;
     let model = cfg.model;
     let apiKey = cfg.apiKey;
@@ -1164,6 +1212,7 @@ async function handleAdmin(req, env, action) {
       const timer = setTimeout(() => ctl.abort(), 30000);
       try {
         const headers = { "content-type": "application/json", authorization: `Bearer ${apiKey}` };
+        if (base.includes("gemini.salesconquest.online")) headers["user-agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
         if (base.includes("opencode.ai")) headers["x-opencode-session"] = "ses_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
         res = await fetch(base, {
           method: "POST",
@@ -1284,8 +1333,10 @@ export default {
           ok: true,
           aiServerConfigured: !!(aiCfg && aiCfg.apiKey),
           aiServerSource: aiCfg ? aiCfg.source : "env",
+          aiServer: aiCfg ? aiCfg.server : "amr",
           aiModel: aiCfg ? aiCfg.model : (env.DEFAULT_MODEL || ""),
           opencodeKeyConfigured: !!env.OPENCODE_API_KEY,
+          geminiKeyConfigured: !!env.GEMINI_PROXY_TOKEN,
           vercelKeyConfigured: !!env.VERCEL_AI_GATEWAY_KEY,
           playConfigured: !!env.GOOGLE_SERVICE_ACCOUNT_JSON,
           devTokenEnabled: env.ENABLE_DEV_TOKEN === "1",

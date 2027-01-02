@@ -77,3 +77,5 @@ Play Console 사용자 및 권한에서 서비스 계정에 "재무 데이터 �
 ## 배포 정본
 
 2027-01-01(T2838): Worker 배포 정본은 이 저장소 `proxy/`입니다(wrangler.toml·tests·README). 소스 최신본은 모노레포 `yt-llm-subtitle/proxy/src`에서 포트했으며, 이후 수정은 이쪽에 반영합니다. `npx wrangler deploy`는 대표 승인 후 집행.
+
+2027-01-02(T2998): 모노레포의 Gemini 계보(`chore/t2838-proxy-wrangler-canonical` → `fix/t2995-proxy-t2977-gemini-lineage`)를 이 리포 `main`으로 머지했다. 이 머지로 `src/index.js`·`src/store.js`·`src/admin.js`·`test-local.mjs`·`package.json`이 Gemini 계보 기준이 되었고, 관리자 AI 설정은 2슬롯(`saved.servers{amr,gemini}` + `saved.active`)이다. Gemini 업스트림 시크릿 `GEMINI_PROXY_TOKEN`(값은 Worker에만) 사용. `i18n-data.js`는 이 리포의 최신본(T2735 토큰 과금 문구)을 유지했다. 이후 배포는 이 리포 `main`에서 한다.
